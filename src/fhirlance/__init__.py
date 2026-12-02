@@ -32,6 +32,13 @@ from fhirlance.ig_loader import (
 from fhirlance.profiles import EXTENSION_CONSTRAINTS, PROFILE_CONSTRAINTS
 from fhirlance.resource_validator import validate_resource
 from fhirlance.resources import RESOURCE_MODELS
+from fhirlance.server import (
+    FHIRLanceASGIApp,
+    ServeBindOptions,
+    ServerConfig,
+    create_app,
+    run_server,
+)
 from fhirlance.terminology import (
     TerminologyResult,
     TxClient,
@@ -54,6 +61,9 @@ __all__ = [
     "ConceptMapSpec",
     "DomainResourceBase",
     "FHIRBaseModel",
+    "FHIRLanceASGIApp",
+    "ServeBindOptions",
+    "ServerConfig",
     "TerminologyResult",
     "TranslateMatch",
     "TranslateRequest",
@@ -62,6 +72,7 @@ __all__ = [
     "TxOptions",
     "__version__",
     "clear_ig_cache",
+    "create_app",
     "dataset_to_junit_xml",
     "dataset_to_operation_outcome",
     "dataset_to_sarif",
@@ -76,6 +87,7 @@ __all__ = [
     "parse_concept_map",
     "parse_tx_options",
     "register_ig",
+    "run_server",
     "translate_code",
     "validate_binding_value",
     "validate_dataset",

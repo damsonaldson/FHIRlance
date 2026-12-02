@@ -24,6 +24,12 @@ usage: fhirlance [-h] [--profile PROFILE] [-ig IG_SOURCES] [--parallel]
                  target
 
 usage: fhirlance pkg install [-h] [--cache-dir CACHE_DIR] [--no-deps] package
+
+usage: fhirlance serve [-h] [--uds UDS] [--host HOST] [--port PORT]
+                       [--workers WORKERS] [--max-body-bytes MAX_BODY_BYTES]
+                       [-ig IG_SOURCES] [-tx MODE] [--strict-extensible]
+                       [--best-practice] [--enforce-must-support]
+                       [--unknown-profile {ignore,warning,error}]
 ```
 
 ### 1.1 Positional Arguments & Flags
@@ -107,6 +113,47 @@ fhirlance pkg install hl7.fhir.uv.ips#1.0.0
 # Install into a custom cache directory without transitive dependencies
 fhirlance pkg install hl7.fhir.us.core.r4#8.0.1 --cache-dir /path/to/cache --no-deps
 ```
+
+### 1.6 Persistent Validation Daemon (`fhirlance serve`)
+
+Install the optional `serve` extra (`uvicorn`, zero web-framework overhead):
+
+```bash
+pip install "fhirlance[serve]"
+```
+
+Run the raw ASGI 3.0 daemon over Unix Domain Socket (recommended for co-located sidecars / Envoy) or TCP:
+
+```bash
+# Unix Domain Socket with pre-forked worker pool and custom IG
+fhirlance serve --uds /run/fhirlance.sock --workers 4 -ig hl7.fhir.us.core.r4#8.0.1
+
+# Localhost HTTP with custom body limit and best-practice warnings
+fhirlance serve --host 127.0.0.1 --port 8080 --max-body-bytes 16777216 --best-practice
+```
+
+#### Daemon CLI Flags
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--uds <PATH>` | `None` | Unix Domain Socket path to bind (takes precedence over `--host`/`--port`). |
+| `--host <ADDR>` | `127.0.0.1` | TCP host address to bind when `--uds` is not set. |
+| `--port <PORT>` | `8080` | TCP port to bind when `--uds` is not set. |
+| `--workers <N>` | `1` | Number of `uvicorn` worker processes. |
+| `--max-body-bytes <N>` | `16777216` | Maximum request body size in bytes (16 MiB); larger payloads return `413` `OperationOutcome`. |
+| `-ig`, `--tx`, `--strict-extensible`, `--best-practice`, `--enforce-must-support`, `--unknown-profile` | Same as CLI | Standard FHIRlance validation flags applied across all requests. |
+
+#### HTTP / UDS Endpoints
+
+| Method & Path | Behavior |
+| :--- | :--- |
+| `POST /filter`, `PUT /filter`, `POST/PUT /filter/{path}` | High-throughput ingestion filter (and Envoy `ext_authz` prefix mode). Returns `204 No Content` (empty body) when valid, or `422 Unprocessable Entity` with FHIR R4 `OperationOutcome` JSON when invalid. |
+| `GET/HEAD/OPTIONS/DELETE /filter/{path}` | Envoy `ext_authz` read/metadata pass-through returning `204 No Content`. |
+| `POST /$validate`, `POST /{resourceType}/$validate` | Standards-compliant FHIR `$validate` returning `200 OK` with `OperationOutcome` JSON. Accepts both raw FHIR resource JSON (including transactional/batch `Bundle`s) and standard FHIR `Parameters` wrappers (`resource` + `profile`). |
+| `GET /healthz`, `HEAD /healthz` | Liveness/readiness metadata (`status`, `version`, loaded resource/profile/extension counts, `tx_mode`). |
+| `GET /igs`, `HEAD /igs` | Active IG sources, loaded profile canonical URLs, extension count, and terminology table counts. |
+
+Per-request profile overrides are supported via the `X-FHIR-Profile` HTTP header (comma-separated or repeated) and `?profile=<canonical>` query parameter alongside `resource.meta.profile[]`.
 
 ---
 
