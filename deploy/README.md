@@ -40,7 +40,7 @@ curl -i -X POST http://localhost:8080/fhir/Patient \
 ## 3. Kubernetes Manifests
 
 - **Envoy `ext_authz` Perimeter Gateway**: [`kubernetes/deployment-envoy-gateway.yaml`](kubernetes/deployment-envoy-gateway.yaml) deploys Envoy + `fhirlance serve` sharing an in-memory `emptyDir` volume at `/run/fhirlance.sock`, forwarding valid traffic to an upstream `fhir-server` Service.
-- **HAPI FHIR / Smile CDR Sidecar Pod**: [`kubernetes/pod-hapi-sidecar.yaml`](kubernetes/pod-hapi-sidecar.yaml) co-locates HAPI FHIR (configured for [`FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)) with `fhirlance serve` over `/run/fhirlance.sock`.
+- **HAPI FHIR Sidecar Pod**: [`kubernetes/pod-hapi-sidecar.yaml`](kubernetes/pod-hapi-sidecar.yaml) co-locates HAPI FHIR (configured for [`FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)) with `fhirlance serve` over `/run/fhirlance.sock`.
 
 ```bash
 kubectl apply -f deploy/kubernetes/deployment-envoy-gateway.yaml

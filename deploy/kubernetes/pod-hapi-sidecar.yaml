@@ -9,7 +9,7 @@ spec:
     fsGroup: 10001
   containers:
     - name: hapi-fhir
-      # Replace with your HAPI FHIR / Smile CDR image bundling integrations/hapi-fhir/FhirLanceRawByteInterceptor.java
+      # Replace with your HAPI FHIR image bundling integrations/hapi-fhir/FhirLanceRawByteInterceptor.java
       image: hapiproject/hapi:latest
       ports:
         - name: http

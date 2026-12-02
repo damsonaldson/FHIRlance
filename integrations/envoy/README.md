@@ -1,6 +1,6 @@
 # Envoy `ext_authz` Perimeter Validation Filter
 
-[`envoy.yaml`](envoy.yaml) configures **Envoy Proxy** as a zero-code perimeter validation gateway in front of any FHIR R4 server (HAPI FHIR, Smile CDR, Medplum, IBM/LinuxForHealth, Microsoft FHIR Server, or managed cloud FHIR stores such as AWS HealthLake, Google Cloud Healthcare API, and Azure Health Data Services).
+[`envoy.yaml`](envoy.yaml) configures **Envoy Proxy** as a zero-code perimeter validation gateway in front of any FHIR R4 server (HAPI FHIR, Medplum, IBM/LinuxForHealth, Microsoft FHIR Server, or managed cloud FHIR stores such as AWS HealthLake, Google Cloud Healthcare API, and Azure Health Data Services).
 
 ## How It Works
 1. Envoy buffers incoming write request bodies up to `16 MiB` (`with_request_body.max_request_bytes: 16777216`) and forwards the request to `fhirlance serve` over the co-located Unix Domain Socket (`/run/fhirlance.sock`) using **`/filter` prefix mode** (`path_prefix: "/filter"`).

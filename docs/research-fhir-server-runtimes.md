@@ -8,7 +8,7 @@
 
 1. [Executive Summary](#1-executive-summary)
 2. [Survey of Open-Source FHIR Servers & Industry Adoption](#2-survey-of-open-source-fhir-servers--industry-adoption)
-   - 2.1 [HAPI FHIR & Smile CDR (Java / Spring / JPA)](#21-hapi-fhir--smile-cdr-java--spring--jpa)
+   - 2.1 [HAPI FHIR (Java / Spring / JPA)](#21-hapi-fhir-java--spring--jpa)
    - 2.2 [Medplum (TypeScript / Node.js / PostgreSQL)](#22-medplum-typescript--nodejs--postgresql)
    - 2.3 [IBM FHIR Server / LinuxForHealth (Java / Liberty / Jakarta EE)](#23-ibm-fhir-server--linuxforhealth-java--liberty--jakarta-ee)
    - 2.4 [Microsoft FHIR Server for Azure (.NET / C# / ASP.NET Core)](#24-microsoft-fhir-server-for-azure-net--c--aspnet-core)
@@ -59,7 +59,7 @@ flowchart TD
     end
 
     subgraph Ecosystem["Open-Source FHIR Server Ecosystem"]
-        HAPI["HAPI FHIR / Smile CDR<br/>Java 17/21 · Spring Boot · JPA<br/>Dominance: Enterprise / Hospitals (70-80%)"]
+        HAPI["HAPI FHIR<br/>Java 17/21 · Spring Boot · JPA<br/>Dominance: Enterprise / Hospitals (70-80%)"]
         MED["Medplum<br/>Node.js · TypeScript · PostgreSQL<br/>Dominance: Cloud-Native / Digital Health"]
         LFH["LinuxForHealth / IBM FHIR<br/>Java · Open Liberty · Jakarta EE<br/>Dominance: Public Health / Enterprise"]
         MSFT["Microsoft FHIR Server<br/>.NET / C# · ASP.NET Core<br/>Dominance: Azure Enterprise / PaaS Baseline"]
@@ -74,10 +74,10 @@ flowchart TD
     BULK --> HAPI
 ```
 
-### 2.1 HAPI FHIR & Smile CDR (Java / Spring / JPA)
+### 2.1 HAPI FHIR (Java / Spring / JPA)
 
 #### Market Footprint & Ecosystem Dominance
-HAPI FHIR ([hapifhir.github.io](https://hapifhir.github.io/hapi-fhir/)) is the undisputed reference implementation and market leader in the open-source FHIR space, representing an estimated **70%–80% of on-premises, enterprise, and hospital FHIR deployments worldwide**. Developed and maintained in collaboration between University Health Network (UHN) and Smile Digital Health (commercialized as Smile CDR), HAPI FHIR serves as the foundational validation and data store library for major health systems, government agencies (ONC, CDC), health information exchanges (HIEs), and commercial healthcare platforms.
+HAPI FHIR ([hapifhir.github.io](https://hapifhir.github.io/hapi-fhir/)) is the undisputed reference implementation and market leader in the open-source FHIR space, representing an estimated **70%–80% of on-premises, enterprise, and hospital FHIR deployments worldwide**. Originally developed at University Health Network (UHN) and widely maintained across the open-source FHIR community, HAPI FHIR serves as the foundational validation and data store library for major health systems, government agencies (ONC, CDC), health information exchanges (HIEs), and healthcare platforms.
 
 #### Architecture
 - **Language & Framework**: Java 17/21, Spring Boot, Spring MVC, Jakarta EE.
@@ -431,7 +431,7 @@ flowchart TD
     end
 
     subgraph Adapters["Thin Polyglot Adapters & Entrypoints (Zero Business Logic)"]
-        A_HAPI["HAPI / Smile Raw-Byte Interceptor<br/>(~150 lines Java)"]
+        A_HAPI["HAPI FHIR Raw-Byte Interceptor<br/>(~150 lines Java)"]
         A_MED["Medplum Express Middleware<br/>(~80 lines TypeScript)"]
         A_ENV["Envoy / NGINX Ingress Filter<br/>(Declarative YAML Config)"]
         A_ETL["Bulk NDJSON / Kafka Stream Worker<br/>(Python CLI / mmap)"]
@@ -443,7 +443,7 @@ flowchart TD
     A_ETL -->|"In-Process Call"| ENG
 
     subgraph Targets["Target Environments"]
-        T_HAPI["HAPI FHIR / Smile CDR Enterprise"]
+        T_HAPI["HAPI FHIR Enterprise"]
         T_MED["Medplum Headless EHR"]
         T_CLOUD["Google / Azure / AWS Managed Stores"]
         T_DATA["Healthcare Data Lakes & Kafka"]
@@ -485,7 +485,7 @@ Provide an out-of-the-box Kubernetes manifest and Docker Compose environment dem
 - Upstream routing to any FHIR server (HAPI, Medplum, or Cloud FHIR endpoint).
 - Benchmark scripts demonstrating immediate 422 rejection of malformed resources before reaching the backend server.
 
-#### Pillar 3: HAPI FHIR / Smile CDR Raw-Byte Interceptor
+#### Pillar 3: HAPI FHIR Raw-Byte Interceptor
 Deliver a lightweight Java library (`fhirlance-hapi-interceptor.jar`):
 - Implements HAPI's `@Interceptor` with `@Hook(Pointcut.SERVER_INCOMING_REQUEST_POST_PROCESSED)`.
 - Uses Java 16+ `UnixDomainSocketAddress` (or `junixsocket` fallback) to stream raw UTF-8 request bytes directly to `fhirlance.sock`.
@@ -503,10 +503,9 @@ Deliver a lightweight Java library (`fhirlance-hapi-interceptor.jar`):
 1. **HL7 International**:
    - *HL7 FHIR Release 4 (R4) Specification*, Conformance & Validation Framework: [hl7.org/fhir/R4/validation.html](https://hl7.org/fhir/R4/validation.html).
    - *FHIR Implementation Guide Registry & Simplifier Packages*: [packages.fhir.org](https://packages.fhir.org).
-2. **HAPI FHIR / Smile CDR**:
+2. **HAPI FHIR**:
    - HAPI FHIR Documentation, *Server Interceptors & Pointcuts*: [hapifhir.github.io/hapi-fhir/docs/interceptors/server_interceptors.html](https://hapifhir.github.io/hapi-fhir/docs/interceptors/server_interceptors.html).
    - HAPI FHIR `Pointcut` Enumeration Source: `ca.uhn.fhir.interceptor.api.Pointcut`.
-   - Smile CDR Documentation, *Custom Interceptors and Message Channels*: [smilecdr.com/docs](https://smilecdr.com/docs/).
 3. **Medplum**:
    - Medplum Architecture & Documentation: [medplum.com/docs](https://medplum.com/docs).
    - Medplum GitHub Repository: [github.com/medplum/medplum](https://github.com/medplum/medplum).

@@ -1,6 +1,6 @@
-# HAPI FHIR / Smile CDR Raw-Byte Interceptor
+# HAPI FHIR Raw-Byte Interceptor
 
-[`FhirLanceRawByteInterceptor.java`](FhirLanceRawByteInterceptor.java) is a standalone, single-file Java 16+ interceptor for **HAPI FHIR** and **Smile CDR** that validates incoming JSON writes (`CREATE`, `UPDATE`, `TRANSACTION`, `BATCH`) against a co-located `fhirlance serve` sidecar over a Unix Domain Socket (`/run/fhirlance.sock`) **before** HAPI parses the payload into JVM AST models.
+[`FhirLanceRawByteInterceptor.java`](FhirLanceRawByteInterceptor.java) is a standalone, single-file Java 16+ interceptor for **HAPI FHIR** that validates incoming JSON writes (`CREATE`, `UPDATE`, `TRANSACTION`, `BATCH`) against a co-located `fhirlance serve` sidecar over a Unix Domain Socket (`/run/fhirlance.sock`) **before** HAPI parses the payload into JVM AST models.
 
 ## Features
 - **Zero extra dependencies**: Uses standard Java 16+ `java.net.UnixDomainSocketAddress` and `java.nio.channels.SocketChannel` with a non-blocking `Selector` deadline timeout.
@@ -37,9 +37,6 @@ public class FhirLanceInterceptorConfig {
     }
 }
 ```
-
-### Smile CDR
-Compile the class into a JAR placed in Smile CDR's `customerlib/` directory and add `io.fhirlance.hapi.FhirLanceRawByteInterceptor` to your FHIR Endpoint module's **Interceptor Bean Types** configuration.
 
 ## Running the Sidecar
 

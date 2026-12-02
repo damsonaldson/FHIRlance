@@ -270,7 +270,7 @@ fhirlance path/to/observations.ndjson
 # 2. Enable remote terminology server with two-tier SQLite caching
 fhirlance path/to/patient.json --tx remote
 
-# 3. Use a custom enterprise terminology server (e.g. Ontoserver or Smile CDR)
+# 3. Use a custom enterprise terminology server (e.g. Ontoserver or HAPI FHIR)
 fhirlance path/to/data --tx https://tx.example.org/r4
 
 # 4. Enforce strict extensible bindings (treat extensible warnings as blocking errors)

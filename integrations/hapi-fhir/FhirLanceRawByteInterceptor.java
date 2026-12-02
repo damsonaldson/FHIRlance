@@ -32,7 +32,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Standalone HAPI FHIR / Smile CDR raw-byte validation interceptor for {@code fhirlance serve}.
+ * Standalone HAPI FHIR raw-byte validation interceptor for {@code fhirlance serve}.
  *
  * <p>Hooks {@link Pointcut#SERVER_INCOMING_REQUEST_POST_PROCESSED} to inspect raw JSON request
  * bytes over a Unix Domain Socket (Java 16+ {@link UnixDomainSocketAddress}) before HAPI parses
