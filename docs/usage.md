@@ -165,7 +165,7 @@ Per-request profile overrides are supported via the `X-FHIR-Profile` HTTP header
 
 - **OCI Container (`Dockerfile`)**: Build locally (`docker build -t ghcr.io/damsonaldson/fhirlance:local .`) or run `ghcr.io/damsonaldson/fhirlance:0.4.0` in HTTP or UDS mode (`deploy/README.md`).
 - **Envoy `ext_authz` Perimeter Filter**: [`integrations/envoy/envoy.yaml`](../integrations/envoy/envoy.yaml) routes `/filter/*` over `/run/fhirlance.sock` with fail-closed `503` protection; see [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) and [`deploy/kubernetes/deployment-envoy-gateway.yaml`](../deploy/kubernetes/deployment-envoy-gateway.yaml).
-- **HAPI FHIR / Smile CDR Raw-Byte Interceptor**: Drop [`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java) into HAPI FHIR or Smile CDR (`FHIRLANCE_UDS_PATH=/run/fhirlance.sock`, `FHIRLANCE_FAIL_CLOSED=true` default); see [`deploy/kubernetes/pod-hapi-sidecar.yaml`](../deploy/kubernetes/pod-hapi-sidecar.yaml).
+- **HAPI FHIR Raw-Byte Interceptor**: Drop [`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java) into HAPI FHIR (`FHIRLANCE_UDS_PATH=/run/fhirlance.sock`, `FHIRLANCE_FAIL_CLOSED=true` default); see [`deploy/kubernetes/pod-hapi-sidecar.yaml`](../deploy/kubernetes/pod-hapi-sidecar.yaml).
 
 ---
 
