@@ -11,23 +11,21 @@ from typing import Any
 from fhirlance.dataset import validate_dataset
 from fhirlance.formatters import SUPPORTED_OUTPUT_FORMATS, format_dataset_report
 from fhirlance.pkg_manager import install_package
+from fhirlance.server import (
+    DEFAULT_HOST,
+    DEFAULT_MAX_BODY_BYTES,
+    DEFAULT_PORT,
+    DEFAULT_WORKERS,
+    ServeBindOptions,
+    ServerConfig,
+    run_server,
+)
 
 _MAX_DISPLAYED_ISSUES = 20
 _CLI_USAGE_EXIT_CODE = 2
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="fhirlance",
-        description="High-performance FHIR R4 structural and IG profile validator.",
-    )
-    parser.add_argument("target", type=Path, help="FHIR JSON/NDJSON file or directory to validate")
-    parser.add_argument(
-        "--profile",
-        action="append",
-        default=None,
-        help="Additional StructureDefinition profile URL to validate against (repeatable)",
-    )
+def _add_validation_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-ig",
         "--ig",
@@ -38,11 +36,6 @@ def _build_parser() -> argparse.ArgumentParser:
             "FHIR IG package (.tgz, directory, StructureDefinition JSON, "
             "or package#version) to load at runtime (repeatable)"
         ),
-    )
-    parser.add_argument(
-        "--parallel",
-        action="store_true",
-        help="Validate multiple files across worker processes",
     )
     parser.add_argument(
         "-tx",
@@ -77,6 +70,26 @@ def _build_parser() -> argparse.ArgumentParser:
         default="ignore",
         help="Behavior when a resource declares an unknown profile URL (default: ignore)",
     )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="fhirlance",
+        description="High-performance FHIR R4 structural and IG profile validator.",
+    )
+    parser.add_argument("target", type=Path, help="FHIR JSON/NDJSON file or directory to validate")
+    parser.add_argument(
+        "--profile",
+        action="append",
+        default=None,
+        help="Additional StructureDefinition profile URL to validate against (repeatable)",
+    )
+    parser.add_argument(
+        "--parallel",
+        action="store_true",
+        help="Validate multiple files across worker processes",
+    )
+    _add_validation_args(parser)
     parser.add_argument(
         "--format",
         choices=SUPPORTED_OUTPUT_FORMATS,
@@ -162,11 +175,80 @@ def _run_pkg_command(pkg_argv: list[str]) -> int:
     return _CLI_USAGE_EXIT_CODE
 
 
+def _build_serve_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="fhirlance serve",
+        description="Run the persistent FHIRlance ASGI validation daemon (UDS / HTTP).",
+    )
+    parser.add_argument(
+        "--uds",
+        default=None,
+        help="Unix Domain Socket path to bind (e.g. /run/fhirlance.sock)",
+    )
+    parser.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help=f"TCP host address to bind when --uds is not set (default: {DEFAULT_HOST})",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"TCP port to bind when --uds is not set (default: {DEFAULT_PORT})",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"Number of uvicorn worker processes (default: {DEFAULT_WORKERS})",
+    )
+    parser.add_argument(
+        "--max-body-bytes",
+        type=int,
+        default=DEFAULT_MAX_BODY_BYTES,
+        help=(
+            f"Maximum allowed HTTP request body size in bytes (default: {DEFAULT_MAX_BODY_BYTES})"
+        ),
+    )
+    _add_validation_args(parser)
+    return parser
+
+
+def _run_serve_command(serve_argv: list[str]) -> int:
+    args = _build_serve_parser().parse_args(serve_argv)
+    config = ServerConfig(
+        ig_sources=tuple(args.ig_sources or ()),
+        tx=args.tx,
+        strict_extensible=args.strict_extensible,
+        best_practice=args.best_practice,
+        enforce_must_support=args.enforce_must_support,
+        unknown_profile=args.unknown_profile,
+        max_body_bytes=args.max_body_bytes,
+    )
+    bind = ServeBindOptions(
+        host=args.host,
+        port=args.port,
+        uds=args.uds,
+        workers=args.workers,
+    )
+    try:
+        run_server(config, bind)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return _CLI_USAGE_EXIT_CODE
+    except (RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the FHIRlance CLI and return a POSIX exit status."""
     effective_argv = sys.argv[1:] if argv is None else argv
     if effective_argv and effective_argv[0] == "pkg":
         return _run_pkg_command(effective_argv[1:])
+    if effective_argv and effective_argv[0] == "serve":
+        return _run_serve_command(effective_argv[1:])
 
     args = _build_parser().parse_args(effective_argv)
 

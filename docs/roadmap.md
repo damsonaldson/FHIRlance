@@ -85,7 +85,7 @@ All four Tier 2 pillars are implemented and verified on `main` (PRs #26–#29):
 > [!NOTE]
 > **Architecture Reference**: See the comprehensive research document in [**FHIR Server Runtimes & Ingestion Architecture**](research-fhir-server-runtimes.md) for the ecosystem survey (HAPI, Medplum, IBM FHIR, Microsoft FHIR, Cloud stores), IPC benchmarks, and topology comparison.
 
-1. **`fhirlance serve` — Persistent Validation Daemon**
+1. **`fhirlance serve` — Persistent Validation Daemon** *(Done)*
    - **Unix Domain Sockets** (`fhirlance serve --uds /run/fhirlance.sock`, ~20 µs IPC latency) and HTTP (`--host 0.0.0.0 --port 8080`) with pre-forked worker pools (`--workers N`).
    - **Dual-Mode API & Fast-Path Status Signaling**:
      - **Ingestion Fast-Path (`POST /filter`)**: Returns `HTTP 204 No Content` on valid resources (zero response body serialization, zero upstream JSON parsing). Returns `HTTP 422 Unprocessable Entity` with full FHIR R4 `OperationOutcome` JSON on error.
