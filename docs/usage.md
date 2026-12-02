@@ -16,8 +16,8 @@ For other topics, see:
 
 ```text
 usage: fhirlance [-h] [--profile PROFILE] [-ig IG_SOURCES] [--parallel]
-                 [-tx MODE] [--strict-extensible] [--best-practice]
-                 [--enforce-must-support]
+                 [--stream] [-tx MODE] [--strict-extensible]
+                 [--best-practice] [--enforce-must-support]
                  [--unknown-profile {ignore,warning,error}]
                  [--format {text,json,operation-outcome,sarif,junit}]
                  [--operation-outcome] [--json] [-o OUTPUT_PATH]
@@ -45,7 +45,8 @@ usage: fhirlance serve [-h] [--uds UDS] [--host HOST] [--port PORT]
 | `--best-practice` | No | `False` | Emit best-practice diagnostic warnings (`dom-6` missing narrative, `Observation.performer`, and `preferred` ValueSet bindings). |
 | `--enforce-must-support` | No | `False` | Require all profile `mustSupport` elements to be present (missing `mustSupport` elements fail validation). |
 | `--unknown-profile <MODE>` | No | `ignore` | Behavior when a resource declares an unknown profile URL in `meta.profile` or `--profile`: `ignore`, `warning`, or `error`. |
-| `--parallel` | No | `False` | Validate multi-file directories, multi-entry `Bundle` JSON files (`>= 64` entries), and multi-line `.ndjson` files (`>= 64` lines) in parallel across worker processes (`ProcessPoolExecutor`). |
+| `--parallel` | No | `False` | Validate multi-file directories, multi-entry `Bundle` JSON files, and `.ndjson` files (via zero-copy `mmap` byte-offset chunking) in parallel across worker processes (`ProcessPoolExecutor`). |
+| `--stream` | No | `False` | Emit per-resource validation results incrementally in `O(1)` memory (compatible with `--parallel`, `-o`, `text`, `json` NDJSON, and `operation-outcome` NDJSON; use `-` as `target` to stream NDJSON from `stdin`). Rejects summary-only formats (`sarif`, `junit`). |
 | `--format <FMT>` | No | `text` | Output format: `text`, `json`, `operation-outcome`, `sarif`, or `junit` (see table below). |
 | `--operation-outcome` | No | `False` | Shorthand alias for `--format operation-outcome` (emits a compliant FHIR R4 `OperationOutcome` JSON resource). |
 | `--json` | No | `False` | Shorthand alias for `--format json` (emits the full structured JSON dataset report). |

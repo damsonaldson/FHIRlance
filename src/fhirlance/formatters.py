@@ -13,12 +13,20 @@ from fhirlance.resource_validator import validate_resource
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from fhirlance.dataset import StreamRecordResult
+
 SUPPORTED_OUTPUT_FORMATS: tuple[str, ...] = (
     "text",
     "json",
     "operation-outcome",
     "sarif",
     "junit",
+)
+
+STREAM_OUTPUT_FORMATS: tuple[str, ...] = (
+    "text",
+    "json",
+    "operation-outcome",
 )
 
 FHIR_RESOURCE_TYPES: frozenset[str] = frozenset(
@@ -764,14 +772,81 @@ def validate_to_operation_outcome(
     )
 
 
+def _format_stream_record_text(record: StreamRecordResult) -> str:
+    loc = f"{record.file}:{record.line}" if record.line is not None else record.file
+    if record.error is not None:
+        return f"ERROR {loc}: {record.error}"
+    if record.resource_type and record.resource_id:
+        subject = f" {record.resource_type}/{record.resource_id}"
+    elif record.resource_type:
+        subject = f" {record.resource_type}"
+    else:
+        subject = ""
+    if not record.valid:
+        base = f"FAIL {loc}{subject}: {'; '.join(record.issues)}"
+        if record.warnings:
+            return f"{base} [warnings: {'; '.join(record.warnings)}]"
+        return base
+    if record.warnings:
+        return f"WARN {loc}{subject}: {'; '.join(record.warnings)}"
+    return f"OK {loc}{subject}"
+
+
+def _format_stream_record_operation_outcome(record: StreamRecordResult) -> str:
+    if record.error is not None:
+        diag = (
+            f"{record.file}:{record.line}: {record.error}"
+            if record.line is not None
+            else f"{record.file}: {record.error}"
+        )
+        oo: dict[str, Any] = {
+            "resourceType": "OperationOutcome",
+            "issue": [
+                {
+                    "severity": "error",
+                    "code": "exception",
+                    "diagnostics": diag,
+                }
+            ],
+        }
+        return json.dumps(oo)
+    oo = issues_to_operation_outcome(
+        list(record.issues),
+        resource_type=record.resource_type,
+        resource_id=record.resource_id,
+        warnings=list(record.warnings) if record.warnings else None,
+    )
+    return json.dumps(oo)
+
+
+def format_stream_record(
+    record: StreamRecordResult,
+    output_format: str = "text",
+) -> str:
+    """Format a single streamed validation record into one output line."""
+    normalized_format = output_format.strip().lower()
+    if normalized_format == "text":
+        return _format_stream_record_text(record)
+    if normalized_format == "json":
+        return json.dumps(record.to_dict())
+    if normalized_format == "operation-outcome":
+        return _format_stream_record_operation_outcome(record)
+    raise ValueError(
+        f"Output format {output_format!r} is not supported with --stream. "
+        f"Supported streaming formats: {STREAM_OUTPUT_FORMATS}"
+    )
+
+
 __all__ = [
     "FHIR_RESOURCE_TYPES",
     "SARIF_RULES",
+    "STREAM_OUTPUT_FORMATS",
     "SUPPORTED_OUTPUT_FORMATS",
     "dataset_to_junit_xml",
     "dataset_to_operation_outcome",
     "dataset_to_sarif",
     "format_dataset_report",
+    "format_stream_record",
     "issues_to_operation_outcome",
     "validate_to_operation_outcome",
 ]
