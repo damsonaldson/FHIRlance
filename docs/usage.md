@@ -101,6 +101,10 @@ fhirlance path/to/data --format junit -o junit-report.xml
 
 # 7. Enable best-practice warnings, mustSupport enforcement, or unknown profile checks
 fhirlance path/to/data --best-practice --enforce-must-support --unknown-profile warning
+
+# 8. Stream multi-GB NDJSON files in O(1) memory (with zero-copy mmap parallel chunking or stdin)
+fhirlance path/to/bulk.ndjson --parallel --stream --format operation-outcome
+cat path/to/bulk.ndjson | fhirlance - --stream --format json
 ```
 
 ### 1.5 Package Manager (`fhirlance pkg install`)
@@ -148,13 +152,20 @@ fhirlance serve --host 127.0.0.1 --port 8080 --max-body-bytes 16777216 --best-pr
 
 | Method & Path | Behavior |
 | :--- | :--- |
-| `POST /filter`, `PUT /filter`, `POST/PUT /filter/{path}` | High-throughput ingestion filter (and Envoy `ext_authz` prefix mode). Returns `204 No Content` (empty body) when valid, or `422 Unprocessable Entity` with FHIR R4 `OperationOutcome` JSON when invalid. |
-| `GET/HEAD/OPTIONS/DELETE /filter/{path}` | Envoy `ext_authz` read/metadata pass-through returning `204 No Content`. |
+| `POST /filter`, `PUT /filter` | High-throughput ingestion filter (HAPI interceptor / direct callers). Returns `204 No Content` (empty body) when valid, or `422 Unprocessable Entity` with FHIR R4 `OperationOutcome` JSON when invalid. |
+| `POST/PUT /filter/{path}` | Envoy `ext_authz` prefix mode (`path_prefix: "/filter"`). Returns `200 OK` (empty body, `Content-Length: 0`) when valid, or `422 Unprocessable Entity` with `OperationOutcome` JSON when invalid. |
+| `GET/HEAD/OPTIONS/DELETE /filter` | Direct read/metadata pass-through returning `204 No Content` (`200 OK` with empty body on `/filter/{path}` for Envoy `ext_authz`). |
 | `POST /$validate`, `POST /{resourceType}/$validate` | Standards-compliant FHIR `$validate` returning `200 OK` with `OperationOutcome` JSON. Accepts both raw FHIR resource JSON (including transactional/batch `Bundle`s) and standard FHIR `Parameters` wrappers (`resource` + `profile`). |
 | `GET /healthz`, `HEAD /healthz` | Liveness/readiness metadata (`status`, `version`, loaded resource/profile/extension counts, `tx_mode`). |
 | `GET /igs`, `HEAD /igs` | Active IG sources, loaded profile canonical URLs, extension count, and terminology table counts. |
 
 Per-request profile overrides are supported via the `X-FHIR-Profile` HTTP header (comma-separated or repeated) and `?profile=<canonical>` query parameter alongside `resource.meta.profile[]`.
+
+### 1.7 Container, Envoy & HAPI FHIR Deployment
+
+- **OCI Container (`Dockerfile`)**: Build locally (`docker build -t ghcr.io/damsonaldson/fhirlance:local .`) or run `ghcr.io/damsonaldson/fhirlance:0.4.0` in HTTP or UDS mode (`deploy/README.md`).
+- **Envoy `ext_authz` Perimeter Filter**: [`integrations/envoy/envoy.yaml`](../integrations/envoy/envoy.yaml) routes `/filter/*` over `/run/fhirlance.sock` with fail-closed `503` protection; see [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) and [`deploy/kubernetes/deployment-envoy-gateway.yaml`](../deploy/kubernetes/deployment-envoy-gateway.yaml).
+- **HAPI FHIR / Smile CDR Raw-Byte Interceptor**: Drop [`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java) into HAPI FHIR or Smile CDR (`FHIRLANCE_UDS_PATH=/run/fhirlance.sock`, `FHIRLANCE_FAIL_CLOSED=true` default); see [`deploy/kubernetes/pod-hapi-sidecar.yaml`](../deploy/kubernetes/pod-hapi-sidecar.yaml).
 
 ---
 

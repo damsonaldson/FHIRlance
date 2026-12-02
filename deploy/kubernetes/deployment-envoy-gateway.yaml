@@ -1,0 +1,221 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fhirlance-envoy-config
+data:
+  envoy.yaml: |
+    admin:
+      address:
+        socket_address:
+          address: 127.0.0.1
+          port_value: 9901
+    static_resources:
+      listeners:
+        - name: fhir_ingress
+          address:
+            socket_address:
+              address: 0.0.0.0
+              port_value: 8080
+          filter_chains:
+            - filters:
+                - name: envoy.filters.network.http_connection_manager
+                  typed_config:
+                    "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                    stat_prefix: fhir_ingress
+                    route_config:
+                      name: fhir_routes
+                      virtual_hosts:
+                        - name: fhir_backend
+                          domains: ["*"]
+                          routes:
+                            - match:
+                                prefix: "/"
+                              route:
+                                cluster: fhir_server
+                    http_filters:
+                      - name: envoy.filters.http.ext_authz
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+                          transport_api_version: V3
+                          http_service:
+                            server_uri:
+                              uri: http://fhirlance
+                              cluster: fhirlance_sidecar
+                              timeout: 5s
+                            path_prefix: "/filter"
+                            authorization_request:
+                              allowed_headers:
+                                patterns:
+                                  - exact: content-type
+                                  - exact: x-fhir-profile
+                                  - exact: accept
+                            authorization_response:
+                              allowed_client_headers:
+                                patterns:
+                                  - exact: content-type
+                          with_request_body:
+                            max_request_bytes: 16777216
+                            allow_partial_message: false
+                          failure_mode_allow: false
+                          status_on_error:
+                            code: ServiceUnavailable
+                      - name: envoy.filters.http.router
+                        typed_config:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+      clusters:
+        - name: fhirlance_sidecar
+          type: STATIC
+          connect_timeout: 0.250s
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: fhirlance_sidecar
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        pipe:
+                          path: /run/fhirlance.sock
+        - name: fhir_server
+          type: STRICT_DNS
+          connect_timeout: 1s
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: fhir_server
+            endpoints:
+              - lb_endpoints:
+                  - endpoint:
+                      address:
+                        socket_address:
+                          address: fhir-server
+                          port_value: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fhirlance-envoy-gateway
+  labels:
+    app: fhirlance-envoy-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: fhirlance-envoy-gateway
+  template:
+    metadata:
+      labels:
+        app: fhirlance-envoy-gateway
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: envoy
+          image: envoyproxy/envoy:v1.32-latest
+          args:
+            - -c
+            - /etc/envoy/envoy.yaml
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 9901
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /ready
+              port: 9901
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: envoy-config
+              mountPath: /etc/envoy
+              readOnly: true
+            - name: fhirlance-socket
+              mountPath: /run
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+
+        - name: fhirlance-sidecar
+          image: ghcr.io/damsonaldson/fhirlance:0.4.0
+          args:
+            - serve
+            - --uds
+            - /run/fhirlance.sock
+            - --workers
+            - "2"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: fhirlance-socket
+              mountPath: /run
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - >-
+                  import socket, sys;
+                  s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM);
+                  s.settimeout(2);
+                  s.connect('/run/fhirlance.sock');
+                  s.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+                  data = s.recv(4096);
+                  s.close();
+                  sys.exit(0 if b'200 OK' in data else 1)
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - >-
+                  import socket, sys;
+                  s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM);
+                  s.settimeout(2);
+                  s.connect('/run/fhirlance.sock');
+                  s.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+                  data = s.recv(4096);
+                  s.close();
+                  sys.exit(0 if b'200 OK' in data else 1)
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+
+      volumes:
+        - name: envoy-config
+          configMap:
+            name: fhirlance-envoy-config
+        - name: fhirlance-socket
+          emptyDir:
+            medium: Memory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fhirlance-envoy-gateway
+spec:
+  selector:
+    app: fhirlance-envoy-gateway
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

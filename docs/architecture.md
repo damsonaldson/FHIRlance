@@ -16,10 +16,12 @@ For other topics, see:
 
 ```mermaid
 flowchart TB
-    CLI["cli.py · fhirlance / fhirlance pkg install"] --> DS["dataset.py · Strict JSON & ProcessPoolExecutor"]
+    CLI["cli.py · fhirlance / pkg / serve"] --> DS["dataset.py · Strict JSON, mmap NDJSON & ProcessPool"]
     CLI --> PKG["pkg_manager.py · Registry & Transitive IG Cache"]
+    CLI --> SRV["server.py · Raw ASGI 3.0 UDS/HTTP Daemon"]
     API["__init__.py / validator.py · Public Facade"] --> RV["resource_validator.py · Orchestrator & Recursion"]
     DS --> RV
+    SRV --> RV
 
     RV --> BASE["base.py · Rust pydantic-core Hot Path & Primitives"]
     RV --> MODELS["types.py & resources.py · 661 Generated Models"]
@@ -64,9 +66,10 @@ flowchart TB
 | [`terminology.py`](../src/fhirlance/terminology.py) | Offline grammar validation (UCUM, BCP-47, MIME, ISO-3166), local complete CodeSystems (`3,061`), ValueSet binding validation (`7,139` specs with `url\|version` fallback), and two-tier L1 in-memory / L2 SQLite remote caching client. |
 | [`vs_expansion.py`](../src/fhirlance/vs_expansion.py) | Shared ValueSet expansion, `CodeSystem.supplements` merging, hierarchy traversal, `compose.include.filter` operators (`exists`, `generalizes`, `child-of`, `not-in`, `is-a`, `descendent-of`, `is-not-a`, `=`, `in`, `regex`), `compose.exclude`, and `expansion.contains` evaluation. |
 | [`conceptmap.py`](../src/fhirlance/conceptmap.py) | FHIR R4 `ConceptMap` parsing, `ConceptMapRegistry` indexing, and local-first / remote-fallback `$translate` evaluation. |
-| [`dataset.py`](../src/fhirlance/dataset.py) | Strict JSON (`NaN`/`Infinity`-rejecting) loader, outer `Bundle` validation, and sequential/multi-process (`ProcessPoolExecutor`) dataset runner for `.json`, `.ndjson`, and directories. |
+| [`dataset.py`](../src/fhirlance/dataset.py) | Strict JSON (`NaN`/`Infinity`-rejecting) loader, outer `Bundle` validation, zero-copy `mmap` byte-offset chunking (`NdjsonByteChunk`, `compute_ndjson_byte_chunks`), `O(1)` streaming (`stream_validate_dataset`), and sequential/multi-process (`ProcessPoolExecutor`) dataset runner for `.json`, `.ndjson`, and directories. |
+| [`server.py`](../src/fhirlance/server.py) | Zero-framework raw ASGI 3.0 HTTP/UDS validation daemon (`FHIRLanceASGIApp`, `fhirlance serve`) exposing `/filter` (fast-path `204`/`422` + Envoy prefix mode), `/$validate`, `/{resourceType}/$validate`, `/healthz`, and `/igs`. |
 | [`validator.py`](../src/fhirlance/validator.py) | Public validation facade re-exported by `fhirlance`. |
-| [`cli.py`](../src/fhirlance/cli.py) | `fhirlance` and `fhirlance pkg` command-line entrypoints. |
+| [`cli.py`](../src/fhirlance/cli.py) | `fhirlance`, `fhirlance pkg`, and `fhirlance serve` command-line entrypoints. |
 
 ---
 

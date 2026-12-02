@@ -8,7 +8,7 @@
 ```mermaid
 flowchart LR
     T1["Tier 1 (Done)<br/>Extensions, Full Slicing,<br/>Bundle Refs & Datatype Bindings"] --> T2["Tier 2 (Done)<br/>Core R4 Conformance/Forms/ConceptMap,<br/>Combinator FHIRPath & Transitive IGs"]
-    T2 --> T3["Tier 3 (Next #1)<br/>fhirlance serve UDS Daemon,<br/>HAPI/Smile Interceptor & mmap"]
+    T2 --> T3["Tier 3 (Done)<br/>fhirlance serve UDS Daemon,<br/>HAPI/Envoy Integrations, OCI & mmap"]
     T3 --> T4["Tier 4 (Long-Term)<br/>Multi-Version R4B/R5"]
 ```
 
@@ -21,7 +21,7 @@ flowchart LR
 | **Baseline (`v0.1.0`)** | `v0.1.0` | **Done** | 146 R4 Resources, 39 Datatypes, 183 Profiles, Dynamic `-ig`, Local/SQLite TX (`hl7.terminology.r4` + 5 IGs), `OperationOutcome`/SARIF/JUnit | [`resources.py`](../src/fhirlance/resources.py), [`profile_engine.py`](../src/fhirlance/profile_engine.py), [`terminology.py`](../src/fhirlance/terminology.py) |
 | **Tier 1 (`v0.2.0`)** | `v0.2.0` | **Done** | **Highest-Footprint Structures**: Extension `StructureDefinition`s, Full Slicing (`type`/`profile`/`exists`, slice `max`, `closed`/`ordered`, nested sub-slicing), `Bundle` Reference/`targetProfile`/`aggregation` Graph & Outer `Bundle` Check, Complex Datatype Bindings (`Identifier.type`, `ContactPoint`, `Address`), Single-Pass Scan | [`extensions.py`](../src/fhirlance/extensions.py), [`slicing_spec.py`](../src/fhirlance/slicing_spec.py), [`profile_engine.py`](../src/fhirlance/profile_engine.py), [`resource_validator.py`](../src/fhirlance/resource_validator.py) |
 | **Tier 2 (`v0.3.0`)** | `v0.3.0` | **Done** | **Core R4 Conformance, Forms, Terminology & IG Ecosystem**: `Questionnaire`/`QuestionnaireResponse` (`que-*`, `enableWhen`/`answerOption`), `CapabilityStatement`/`OperationDefinition`/`SearchParameter`, `ConceptMap` (`$translate`), `Subscription`, `TestScript`/`StructureMap`/`GraphDefinition`/`MolecularSequence`/`MedicinalProduct*`/`VerificationResult`; Zero-`exec` AST-Combinator FHIRPath (`fhirpath.py`, `38` base invariant sets / `91` rules), `maxLength`/`minValue`/`maxValue`/`type.profile`, Transitive `package.json` IG Dependencies & `fhirlance pkg install`, Versioned Canonicals (`url\|version`), `CodeSystem.supplements`, `compose.include.filter`/`exclude`/`expansion.contains`, `--best-practice`, `--enforce-must-support`, `--unknown-profile` | [`fhirpath.py`](../src/fhirlance/fhirpath.py), [`specialized_invariants.py`](../src/fhirlance/specialized_invariants.py), [`questionnaire.py`](../src/fhirlance/questionnaire.py), [`conceptmap.py`](../src/fhirlance/conceptmap.py), [`pkg_manager.py`](../src/fhirlance/pkg_manager.py), [`vs_expansion.py`](../src/fhirlance/vs_expansion.py) |
-| **Tier 3 (`v0.4.0`)** | `v0.4.0` | **Next (#1)** | **Server & Enterprise Scale**: `fhirlance serve` UDS/HTTP `$validate` Sidecar, **HAPI FHIR / Smile CDR Raw-Byte Interceptor**, Envoy/NGINX Edge Filter, `mmap` Multi-GB NDJSON Streaming | Unix Domain Socket (`/run/fhirlance.sock`), Java HAPI Interceptor |
+| **Tier 3 (`v0.4.0`)** | `v0.4.0` | **Done** | **Server & Enterprise Scale**: `fhirlance serve` UDS/HTTP `$validate`/`/filter` Sidecar, **HAPI FHIR / Smile CDR Raw-Byte Interceptor**, Envoy `ext_authz` Edge Filter, OCI `Dockerfile` / Docker Compose / Kubernetes Manifests & GHCR Publish, `mmap` Multi-GB NDJSON Streaming (`--stream`) | [`server.py`](../src/fhirlance/server.py), [`dataset.py`](../src/fhirlance/dataset.py), [`FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java), [`envoy.yaml`](../integrations/envoy/envoy.yaml), [`Dockerfile`](../Dockerfile) |
 | **Tier 4 (`v1.0.0`)** | `v1.0.0` | **Long-Term** | **Multi-Version FHIR Support**: `R4B` & `R5` Codegen Targets | [`generate_models.py`](../scripts/generate_models.py), [`resources.py`](../src/fhirlance/resources.py) |
 
 ---
@@ -38,7 +38,7 @@ flowchart LR
 | **Bundles & References** | Outer `Bundle` validation in [`dataset.py`](../src/fhirlance/dataset.py); per-Bundle `fullUrl` & `#contained` symbol table in [`resource_validator.py`](../src/fhirlance/resource_validator.py) & [`profile_engine.py`](../src/fhirlance/profile_engine.py) (`Reference.type`, `targetProfile`, `aggregation`) | External/remote reference resolution beyond `Bundle` & `#contained`. |
 | **FHIRPath Invariants** | Zero-`exec` AST-combinator FHIRPath evaluator in [`fhirpath.py`](../src/fhirlance/fhirpath.py) + `38` `BASE_RESOURCE_CONSTRAINTS` (`91` rules) + [`invariants.py`](../src/fhirlance/invariants.py) + `--best-practice` (`dom-6`, `Observation.performer`, `preferred` bindings) | External/remote `resolve()` and rare `ElementDefinition.constraint` functions (`aggregate`, `trc`). |
 | **Specialized R4 Resources & Forms** | [`questionnaire.py`](../src/fhirlance/questionnaire.py) (`Questionnaire`/`QuestionnaireResponse` `enableWhen`, `answerOption`, `answerValueSet`), [`specialized_invariants.py`](../src/fhirlance/specialized_invariants.py) (`Questionnaire`/`que-*`, `QuestionnaireResponse`/`qrs-1`, `CapabilityStatement`, `OperationDefinition`, `SearchParameter`, `Subscription`, `TestScript`, `StructureMap`, `MolecularSequence`), structural models in [`resources.py`](../src/fhirlance/resources.py) (`GraphDefinition`, `MedicinalProduct*`, `VerificationResult`), and [`conceptmap.py`](../src/fhirlance/conceptmap.py) (`ConceptMap` & `$translate`) | Runtime `StructureMap` `$transform` execution engine. |
-| **Output & Server Ecosystem** | `OperationOutcome`, SARIF v2.1.0, JUnit XML, JSON & text ([`formatters.py`](../src/fhirlance/formatters.py)); intra-file multiprocessing ([`dataset.py`](../src/fhirlance/dataset.py)) | `fhirlance serve` UDS/HTTP daemon, HAPI FHIR / Smile CDR raw-byte interceptor, and `mmap` streaming. |
+| **Output & Server Ecosystem** | `OperationOutcome`, SARIF v2.1.0, JUnit XML, JSON & text ([`formatters.py`](../src/fhirlance/formatters.py)); `fhirlance serve` raw ASGI 3.0 UDS/HTTP daemon ([`server.py`](../src/fhirlance/server.py)); zero-copy `mmap` NDJSON chunking & `--stream` `O(1)` mode ([`dataset.py`](../src/fhirlance/dataset.py)); HAPI FHIR / Smile CDR Java 16+ raw-byte interceptor ([`FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)); Envoy `ext_authz` filter ([`envoy.yaml`](../integrations/envoy/envoy.yaml)); OCI `Dockerfile`, Docker Compose & Kubernetes manifests ([`deploy/`](../deploy/README.md)) | — |
 
 ---
 
@@ -80,31 +80,33 @@ All four Tier 2 pillars are implemented and verified on `main` (PRs #26–#29):
 
 ---
 
-## Tier 3: Server Sidecar, HAPI / Smile CDR & Enterprise Scale (`v0.4.0` — Next #1)
+## Tier 3: Server Sidecar, HAPI / Smile CDR & Enterprise Scale (`v0.4.0` — Done)
 
 > [!NOTE]
 > **Architecture Reference**: See the comprehensive research document in [**FHIR Server Runtimes & Ingestion Architecture**](research-fhir-server-runtimes.md) for the ecosystem survey (HAPI, Medplum, IBM FHIR, Microsoft FHIR, Cloud stores), IPC benchmarks, and topology comparison.
 
-1. **`fhirlance serve` — Persistent Validation Daemon** *(Done)*
-   - **Unix Domain Sockets** (`fhirlance serve --uds /run/fhirlance.sock`, ~20 µs IPC latency) and HTTP (`--host 0.0.0.0 --port 8080`) with pre-forked worker pools (`--workers N`).
+All four Tier 3 pillars are implemented and verified on `main`:
+
+1. **`fhirlance serve` — Persistent Validation Daemon** *(Done — #41)*
+   - **Unix Domain Sockets** (`fhirlance serve --uds /run/fhirlance.sock`, ~20 µs IPC latency) and HTTP (`--host 0.0.0.0 --port 8080`) with pre-forked worker pools (`--workers N`) in [`server.py`](../src/fhirlance/server.py).
    - **Dual-Mode API & Fast-Path Status Signaling**:
-     - **Ingestion Fast-Path (`POST /filter`)**: Returns `HTTP 204 No Content` on valid resources (zero response body serialization, zero upstream JSON parsing). Returns `HTTP 422 Unprocessable Entity` with full FHIR R4 `OperationOutcome` JSON on error.
+     - **Ingestion Fast-Path (`POST /filter`, Envoy `/filter/*` prefix mode)**: Returns `HTTP 204 No Content` on valid resources (zero response body serialization, zero upstream JSON parsing). Returns `HTTP 422 Unprocessable Entity` with full FHIR R4 `OperationOutcome` JSON on error.
      - **Interactive Validation (`POST /$validate`)**: Standards-compliant FHIR `$validate`, always returning `HTTP 200 OK` with an `OperationOutcome` payload.
-     - Additional endpoints: `POST /{resourceType}/$validate`, `GET /healthz`, and `GET /igs`.
+     - Additional endpoints: `POST /{resourceType}/$validate`, `GET/HEAD /healthz`, and `GET/HEAD /igs`.
    - **Comprehensive Payload Scope**: Evaluates single resources (`POST /{type}`) and transactional / batch `Bundle`s (`POST /`) in a single pass, verifying entry profiles, bundle invariants (`bdl-1`–`bdl-12`), and cross-references (`urn:uuid:`, `#contained`) before database persistence.
    - **Profile Routing & Overrides**: Auto-detects profiles from `meta.profile[]`, with support for an optional `X-FHIR-Profile` header or `?profile=` query override so gateways can enforce mandatory regional IGs (US Core, CA-Baseline, IPS) even when client payloads omit `meta.profile`.
 
-2. **Dual Reference Deployments (Zero-Code Edge Filter + Thin HAPI Interceptor)**
-   - **Perimeter Edge Filter (Envoy / NGINX)**: Zero code changes to the FHIR server. Declarative Envoy `ext_authz` HTTP filter configuration with request body buffering (`with_request_body`). Invalid payloads rejected at the network perimeter in `< 0.3 ms`, protecting downstream FHIR servers (HAPI, Medplum, or managed cloud stores like AWS HealthLake, Google Cloud Healthcare, Azure Health Data Services) from CPU and DB exhaustion.
-   - **HAPI FHIR / Smile CDR Raw-Byte Interceptor**: Standalone single-file Java class (`FhirLanceRawByteInterceptor.java`, ~120 LOC) hooking `Pointcut.SERVER_INCOMING_REQUEST_POST_PROCESSED` via standard Java 16+ `UnixDomainSocketAddress`. Inspects raw request bytes over UDS before HAPI parses them into Java AST models.
-   - **Resilience Policy**: Default to **Fail-Closed** (`HTTP 503` + `OperationOutcome` if `fhirlance serve` is unreachable or times out) to guarantee clinical data integrity, with a configurable fail-open toggle (`FHIRLANCE_FAIL_CLOSED=false`).
+2. **Dual Reference Deployments (Zero-Code Edge Filter + Thin HAPI Interceptor)** *(Done)*
+   - **Perimeter Edge Filter (Envoy)**: Zero code changes to the FHIR server. Declarative Envoy `ext_authz` HTTP filter configuration ([`integrations/envoy/envoy.yaml`](../integrations/envoy/envoy.yaml)) with request body buffering (`with_request_body`) and `/filter` prefix mode over `/run/fhirlance.sock`.
+   - **HAPI FHIR / Smile CDR Raw-Byte Interceptor**: Standalone single-file Java 16+ class ([`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)) hooking `Pointcut.SERVER_INCOMING_REQUEST_POST_PROCESSED` via standard Java 16+ `UnixDomainSocketAddress`. Inspects raw request bytes over UDS before HAPI parses them into Java AST models.
+   - **Resilience Policy**: Defaults to **Fail-Closed** (`HTTP 503` + `OperationOutcome` if `fhirlance serve` is unreachable or times out) to guarantee clinical data integrity, with a configurable fail-open toggle (`FHIRLANCE_FAIL_CLOSED=false`).
 
-3. **Turnkey Distribution Package**
-   - Official minimal OCI container image (`ghcr.io/damsonaldson/fhirlance`).
-   - Turnkey Docker Compose & Kubernetes Pod manifests demonstrating co-located sidecar and Envoy ingress patterns.
-   - Standalone embeddable Java HAPI interceptor class.
+3. **Turnkey Distribution Package** *(Done)*
+   - Official minimal multi-stage non-root OCI [`Dockerfile`](../Dockerfile) installing `.[serve]` and opt-in multi-arch GHCR container publishing (`ghcr.io/damsonaldson/fhirlance`, gated by `ENABLE_GHCR_PUBLISH=true` in [`.github/workflows/release.yml`](../.github/workflows/release.yml)).
+   - Turnkey Docker Compose demo ([`deploy/docker-compose.yml`](../deploy/docker-compose.yml)) and Kubernetes Pod/Deployment manifests ([`deploy/kubernetes/pod-hapi-sidecar.yaml`](../deploy/kubernetes/pod-hapi-sidecar.yaml), [`deploy/kubernetes/deployment-envoy-gateway.yaml`](../deploy/kubernetes/deployment-envoy-gateway.yaml)).
+   - Standalone embeddable Java HAPI interceptor class ([`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)).
 
-4. **Memory-Mapped (`mmap`) Streaming NDJSON** *(Done)*
+4. **Memory-Mapped (`mmap`) Streaming NDJSON** *(Done — #42)*
    - Zero-copy `mmap` byte-offset chunking for multi-gigabyte `.ndjson` files in [`dataset.py`](../src/fhirlance/dataset.py) with `--stream` `O(1)`-memory output (`text`, `json` NDJSON, `operation-outcome` NDJSON) and stdin/pipe fallback for bulk `$import` and Kafka data pipelines.
 
 ---

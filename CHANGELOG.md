@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.4.0] - 2026-12-02
+
+### Added (Tier 3 — Server Sidecar, Reference Integrations, Containers & `mmap` Streaming)
+- **Persistent ASGI / UDS Validation Daemon (`fhirlance serve`)**:
+  - Added [`server.py`](src/fhirlance/server.py) (`FHIRLanceASGIApp`, `ServerConfig`, `ServeBindOptions`, `create_app`, `run_server`) and `fhirlance serve` CLI subcommand with optional `fhirlance[serve]` extra (`uvicorn>=0.30.0`, zero web-framework overhead).
+  - Supports Unix Domain Sockets (`--uds /run/fhirlance.sock`) and TCP (`--host`/`--port`), pre-forked multi-worker pools (`--workers N`), `--max-body-bytes` protection (`413`), and single-pass resource & `Bundle` validation with `X-FHIR-Profile` / `?profile=` overrides.
+  - Exposes ingestion fast-path (`POST/PUT /filter`, Envoy `/filter/*` prefix mode returning `204` or `422` + `OperationOutcome`), standards-compliant `$validate` (`POST /$validate`, `POST /{resourceType}/$validate` with raw resources or `Parameters` wrappers), `GET/HEAD /healthz`, and `GET/HEAD /igs`.
+- **Zero-Copy `mmap` NDJSON Chunking & `--stream` `O(1)` Mode**:
+  - Added `NdjsonByteChunk`, `StreamRecordResult`, `compute_ndjson_byte_chunks`, `iter_ndjson_byte_chunks`, and `stream_validate_dataset` in [`dataset.py`](src/fhirlance/dataset.py) with `format_stream_record` in [`formatters.py`](src/fhirlance/formatters.py).
+  - Added `--stream` CLI flag (compatible with `--parallel`, `-o`, `text`, `json`, `operation-outcome`, and `stdin` via `-`) for multi-GB NDJSON bulk validation in `O(1)` memory.
+- **Reference Server & Gateway Integrations**:
+  - Added standalone single-file Java 16+ HAPI FHIR / Smile CDR raw-byte interceptor ([`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)) using `UnixDomainSocketAddress`, `Pointcut.SERVER_INCOMING_REQUEST_POST_PROCESSED`, and fail-closed `HTTP 503` + `OperationOutcome` default (`FHIRLANCE_FAIL_CLOSED=false` fail-open toggle).
+  - Added declarative Envoy `ext_authz` perimeter filter configuration ([`integrations/envoy/envoy.yaml`](integrations/envoy/envoy.yaml)) targeting `fhirlance serve` over `/run/fhirlance.sock` using `/filter` prefix mode with fail-closed `503` error handling.
+- **Turnkey OCI Container, Orchestration Manifests & GHCR Publishing**:
+  - Added minimal multi-stage non-root [`Dockerfile`](Dockerfile) (installing `.[serve]`) and [`.dockerignore`](.dockerignore).
+  - Added [`deploy/docker-compose.yml`](deploy/docker-compose.yml) (Envoy + `fhirlance serve` UDS + HAPI FHIR demo) and Kubernetes manifests ([`deploy/kubernetes/pod-hapi-sidecar.yaml`](deploy/kubernetes/pod-hapi-sidecar.yaml), [`deploy/kubernetes/deployment-envoy-gateway.yaml`](deploy/kubernetes/deployment-envoy-gateway.yaml)).
+  - Added opt-in multi-arch (`linux/amd64`, `linux/arm64`) GHCR container publish job (`publish-ghcr`, gated by `ENABLE_GHCR_PUBLISH=true`) in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+---
+
 ## [0.3.0] - 2026-11-27
 
 ### Added (Tier 2 — Core R4 Conformance, Forms, Terminology & IG Ecosystem)

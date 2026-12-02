@@ -60,7 +60,7 @@ from fhirlance.terminology import (
 )
 from fhirlance.validator import validate_dataset_structural
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "EXTENSION_CONSTRAINTS",
