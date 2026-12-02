@@ -17,11 +17,12 @@ from defusedxml.ElementTree import fromstring as xml_fromstring  # type: ignore[
 import fhirlance.ig_loader as igl
 from fhirlance.cli import main as cli_main
 from fhirlance.dataset import (
+    NdjsonByteChunk,
     _validate_file,
     _validate_file_parallel,
     _validate_json_file,
     _validate_json_file_parallel,
-    _validate_ndjson_chunk,
+    _validate_ndjson_byte_chunk,
     _validate_ndjson_file,
     _validate_ndjson_file_parallel,
     _validate_resource_batch,
@@ -1264,7 +1265,7 @@ class TestCoverageDeepDives:
         assert _format_diagnostics("field missing", "Patient", None) == "Patient: field missing"
         assert _classify_sarif_rule_id("not in required ValueSet") == "FHIR003-Profile"
 
-    def test_direct_batch_and_chunk_workers(self) -> None:
+    def test_direct_batch_and_chunk_workers(self, tmp_path: Path) -> None:
         opts = _ValidationOptions()
         # Direct _validate_resource_batch call
         tot, val, issues = _validate_resource_batch(
@@ -1274,13 +1275,18 @@ class TestCoverageDeepDives:
         assert val == 1
         assert len(issues) == 1
 
-        # Direct _validate_ndjson_chunk call with valid and invalid lines
-        chunk_items = [
-            (1, json.dumps(_valid_patient_dict())),
-            (2, "{corrupt line"),
-            (3, json.dumps(_invalid_patient_dict())),
-        ]
-        tot_c, val_c, issues_c = _validate_ndjson_chunk((chunk_items, "test.ndjson", opts))
+        # Direct _validate_ndjson_byte_chunk call with valid and invalid lines
+        nd_chunk_file = tmp_path / "test_chunk.ndjson"
+        raw_chunk = (
+            json.dumps(_valid_patient_dict())
+            + "\n{corrupt line\n"
+            + json.dumps(_invalid_patient_dict())
+            + "\n"
+        ).encode("utf-8")
+        nd_chunk_file.write_bytes(raw_chunk)
+        tot_c, val_c, issues_c = _validate_ndjson_byte_chunk(
+            (str(nd_chunk_file), NdjsonByteChunk(0, len(raw_chunk), 1), opts)
+        )
         assert tot_c == 3
         assert val_c == 1
         assert len(issues_c) == 2

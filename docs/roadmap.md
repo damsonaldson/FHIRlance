@@ -104,8 +104,8 @@ All four Tier 2 pillars are implemented and verified on `main` (PRs #26–#29):
    - Turnkey Docker Compose & Kubernetes Pod manifests demonstrating co-located sidecar and Envoy ingress patterns.
    - Standalone embeddable Java HAPI interceptor class.
 
-4. **Memory-Mapped (`mmap`) Streaming NDJSON**
-   - Byte-offset chunking for multi-gigabyte `.ndjson` files with `--stream` `O(1)`-memory output for bulk `$import` and Kafka data pipelines.
+4. **Memory-Mapped (`mmap`) Streaming NDJSON** *(Done)*
+   - Zero-copy `mmap` byte-offset chunking for multi-gigabyte `.ndjson` files in [`dataset.py`](../src/fhirlance/dataset.py) with `--stream` `O(1)`-memory output (`text`, `json` NDJSON, `operation-outcome` NDJSON) and stdin/pipe fallback for bulk `$import` and Kafka data pipelines.
 
 ---
 

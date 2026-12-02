@@ -5,11 +5,17 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from fhirlance.dataset import validate_dataset
-from fhirlance.formatters import SUPPORTED_OUTPUT_FORMATS, format_dataset_report
+from fhirlance.dataset import stream_validate_dataset, validate_dataset
+from fhirlance.formatters import (
+    STREAM_OUTPUT_FORMATS,
+    SUPPORTED_OUTPUT_FORMATS,
+    format_dataset_report,
+    format_stream_record,
+)
 from fhirlance.pkg_manager import install_package
 from fhirlance.server import (
     DEFAULT_HOST,
@@ -88,6 +94,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--parallel",
         action="store_true",
         help="Validate multiple files across worker processes",
+    )
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help=(
+            "Stream validation results incrementally in O(1) memory "
+            "(supports text, json, and operation-outcome; use '-' for stdin)"
+        ),
     )
     _add_validation_args(parser)
     parser.add_argument(
@@ -242,6 +256,77 @@ def _run_serve_command(serve_argv: list[str]) -> int:
     return 0
 
 
+def _resolve_output_format(args: argparse.Namespace) -> str:
+    if args.output_format:
+        return str(args.output_format)
+    if args.as_operation_outcome:
+        return "operation-outcome"
+    if args.as_json:
+        return "json"
+    return "text"
+
+
+def _run_stream_command(args: argparse.Namespace, effective_format: str) -> int:
+    if effective_format not in STREAM_OUTPUT_FORMATS:
+        print(
+            f"Error: --stream is not compatible with --format {effective_format!r} "
+            f"(supported streaming formats: {', '.join(STREAM_OUTPUT_FORMATS)})",
+            file=sys.stderr,
+        )
+        return _CLI_USAGE_EXIT_CODE
+
+    t0 = time.perf_counter()
+    try:
+        records = stream_validate_dataset(
+            args.target,
+            parallel=args.parallel,
+            profile_urls=args.profile,
+            ig_sources=args.ig_sources,
+            tx=args.tx,
+            strict_extensible=args.strict_extensible,
+            best_practice=args.best_practice,
+            enforce_must_support=args.enforce_must_support,
+            unknown_profile=args.unknown_profile,
+        )
+    except FileNotFoundError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return _CLI_USAGE_EXIT_CODE
+
+    total = 0
+    valid = 0
+    has_error = False
+    with (
+        args.output_path.open("w", encoding="utf-8")
+        if args.output_path
+        else nullcontext(sys.stdout)
+    ) as out_handle:
+        for record in records:
+            out_handle.write(f"{format_stream_record(record, effective_format)}\n")
+            if args.output_path is None:
+                out_handle.flush()
+            if record.error is not None and record.line is None:
+                has_error = True
+                continue
+            total += 1
+            if record.valid:
+                valid += 1
+            else:
+                has_error = True
+
+        if effective_format == "text":
+            elapsed = time.perf_counter() - t0
+            invalid = total - valid
+            compliance = (valid / total * 100.0) if total > 0 else 0.0
+            out_handle.write(
+                f"Validated {total} resource(s) in {elapsed:.4f}s | "
+                f"valid={valid} invalid={invalid} ({compliance:.2f}%)\n"
+            )
+            if args.output_path is None:
+                out_handle.flush()
+
+    return 0 if (not has_error and valid == total) else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the FHIRlance CLI and return a POSIX exit status."""
     effective_argv = sys.argv[1:] if argv is None else argv
@@ -251,6 +336,9 @@ def main(argv: list[str] | None = None) -> int:
         return _run_serve_command(effective_argv[1:])
 
     args = _build_parser().parse_args(effective_argv)
+    effective_format = _resolve_output_format(args)
+    if args.stream:
+        return _run_stream_command(args, effective_format)
 
     t0 = time.perf_counter()
     try:
@@ -271,15 +359,6 @@ def main(argv: list[str] | None = None) -> int:
 
     elapsed = time.perf_counter() - t0
     report["elapsed_seconds"] = round(elapsed, 4)
-
-    if args.output_format:
-        effective_format = args.output_format
-    elif args.as_operation_outcome:
-        effective_format = "operation-outcome"
-    elif args.as_json:
-        effective_format = "json"
-    else:
-        effective_format = "text"
 
     formatted = format_dataset_report(
         report,
