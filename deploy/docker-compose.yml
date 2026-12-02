@@ -1,0 +1,59 @@
+services:
+  fhirlance:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ghcr.io/damsonaldson/fhirlance:latest
+    command:
+      - serve
+      - --uds
+      - /run/fhirlance.sock
+      - --workers
+      - "2"
+    volumes:
+      - fhirlance-run:/run
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket, sys;
+          s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM);
+          s.settimeout(2);
+          s.connect('/run/fhirlance.sock');
+          s.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+          data = s.recv(4096);
+          s.close();
+          sys.exit(0 if b'200 OK' in data else 1)
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  envoy:
+    image: envoyproxy/envoy:v1.32-latest
+    command:
+      - -c
+      - /etc/envoy/envoy.yaml
+    depends_on:
+      fhirlance:
+        condition: service_healthy
+      fhir-server:
+        condition: service_started
+    ports:
+      - "8080:8080"
+    volumes:
+      - ../integrations/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - fhirlance-run:/run
+    restart: unless-stopped
+
+  fhir-server:
+    image: hapiproject/hapi:latest
+    environment:
+      hapi.fhir.fhir_version: R4
+    restart: unless-stopped
+
+volumes:
+  fhirlance-run:

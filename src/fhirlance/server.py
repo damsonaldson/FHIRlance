@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import stat
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -39,7 +40,7 @@ _MIN_PORT = 1
 _MAX_PORT = 65535
 _VALIDATE_SUFFIX = "/$validate"
 _MIN_TYPE_VALIDATE_SLASHES = 2
-_VERSION = "0.3.0"
+_VERSION = "0.4.0"
 
 Scope = dict[str, Any]
 Message = dict[str, Any]
@@ -184,6 +185,24 @@ def _make_error_outcome(code: str, diagnostics: str) -> dict[str, Any]:
 async def _send_no_content(send: Send) -> None:
     await send({"type": "http.response.start", "status": 204, "headers": []})
     await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+async def _send_empty_ok(send: Send) -> None:
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [(b"content-length", b"0")],
+        }
+    )
+    await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+async def _send_filter_allow(send: Send, *, prefix_mode: bool) -> None:
+    if prefix_mode:
+        await _send_empty_ok(send)
+        return
+    await _send_no_content(send)
 
 
 async def _send_json_bytes(
@@ -603,8 +622,9 @@ class FHIRLanceASGIApp:
         receive: Receive,
         send: Send,
     ) -> None:
+        prefix_mode = str(scope.get("path", "")).startswith("/filter/")
         if method in _FILTER_PASSTHROUGH_METHODS:
-            await _send_no_content(send)
+            await _send_filter_allow(send, prefix_mode=prefix_mode)
             return
         if method not in _FILTER_VALIDATE_METHODS:
             await _send_method_not_allowed(send, method, b"POST, PUT, GET, HEAD, OPTIONS, DELETE")
@@ -617,7 +637,7 @@ class FHIRLanceASGIApp:
         profiles = _extract_profile_overrides(scope)
         result = await self._validate_async(payload, profile_urls=profiles)
         if not result.issues:
-            await _send_no_content(send)
+            await _send_filter_allow(send, prefix_mode=prefix_mode)
             return
 
         outcome = issues_to_operation_outcome(
@@ -709,6 +729,16 @@ def _import_uvicorn() -> Any:
     return uvicorn
 
 
+def _cleanup_stale_uds(uds_path: str) -> None:
+    """Remove an existing stale Unix Domain Socket file before binding."""
+    try:
+        st = os.lstat(uds_path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISSOCK(st.st_mode):
+        os.unlink(uds_path)
+
+
 def run_server(
     config: ServerConfig | None = None,
     bind: ServeBindOptions | None = None,
@@ -719,11 +749,11 @@ def run_server(
     effective_bind.validate()
     uvicorn_mod = _import_uvicorn()
 
-    uvicorn_kwargs: dict[str, Any] = (
-        {"uds": effective_bind.uds}
-        if effective_bind.uds is not None
-        else {"host": effective_bind.host, "port": effective_bind.port}
-    )
+    if effective_bind.uds is not None:
+        _cleanup_stale_uds(effective_bind.uds)
+        uvicorn_kwargs: dict[str, Any] = {"uds": effective_bind.uds}
+    else:
+        uvicorn_kwargs = {"host": effective_bind.host, "port": effective_bind.port}
 
     if effective_bind.workers > 1:
         # Eagerly validate config and IG sources before spawning workers, without

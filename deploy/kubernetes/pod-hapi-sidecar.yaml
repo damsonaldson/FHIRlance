@@ -1,0 +1,96 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hapi-fhir-with-fhirlance
+  labels:
+    app: hapi-fhir
+spec:
+  securityContext:
+    fsGroup: 10001
+  containers:
+    - name: hapi-fhir
+      # Replace with your HAPI FHIR / Smile CDR image bundling integrations/hapi-fhir/FhirLanceRawByteInterceptor.java
+      image: hapiproject/hapi:latest
+      ports:
+        - name: http
+          containerPort: 8080
+      env:
+        - name: hapi.fhir.fhir_version
+          value: R4
+        - name: FHIRLANCE_UDS_PATH
+          value: /run/fhirlance.sock
+        - name: FHIRLANCE_FAIL_CLOSED
+          value: "true"
+        - name: FHIRLANCE_TIMEOUT_MS
+          value: "5000"
+      volumeMounts:
+        - name: fhirlance-socket
+          mountPath: /run
+      resources:
+        requests:
+          cpu: "500m"
+          memory: "1Gi"
+        limits:
+          cpu: "2"
+          memory: "2Gi"
+
+    - name: fhirlance-sidecar
+      image: ghcr.io/damsonaldson/fhirlance:0.4.0
+      args:
+        - serve
+        - --uds
+        - /run/fhirlance.sock
+        - --workers
+        - "2"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        allowPrivilegeEscalation: false
+      volumeMounts:
+        - name: fhirlance-socket
+          mountPath: /run
+      readinessProbe:
+        exec:
+          command:
+            - python
+            - -c
+            - >-
+              import socket, sys;
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM);
+              s.settimeout(2);
+              s.connect('/run/fhirlance.sock');
+              s.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+              data = s.recv(4096);
+              s.close();
+              sys.exit(0 if b'200 OK' in data else 1)
+        initialDelaySeconds: 3
+        periodSeconds: 5
+      livenessProbe:
+        exec:
+          command:
+            - python
+            - -c
+            - >-
+              import socket, sys;
+              s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM);
+              s.settimeout(2);
+              s.connect('/run/fhirlance.sock');
+              s.sendall(b'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+              data = s.recv(4096);
+              s.close();
+              sys.exit(0 if b'200 OK' in data else 1)
+        initialDelaySeconds: 5
+        periodSeconds: 10
+      resources:
+        requests:
+          cpu: "250m"
+          memory: "256Mi"
+        limits:
+          cpu: "1"
+          memory: "512Mi"
+
+  volumes:
+    - name: fhirlance-socket
+      emptyDir:
+        medium: Memory

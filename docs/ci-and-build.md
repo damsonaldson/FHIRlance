@@ -118,6 +118,8 @@ Triggered on `push` to `main`, `pull_request` targeting `main`, and manual `work
 #### 4. Automated Dependency Maintenance (`.github/dependabot.yml`)
 - Configured for weekly automated pull requests across both **`pip`** (`pyproject.toml`) and **`github-actions`** (`.github/workflows/*.yml`).
 
-#### 5. Automated GitHub Releases & Opt-In PyPI Publishing (`.github/workflows/release.yml`)
+#### 5. Automated GitHub Releases, Opt-In PyPI & GHCR OCI Publishing (`.github/workflows/release.yml`)
 - Triggered on version tag pushes (`v*.*.*`) and manual `workflow_dispatch`.
-- Runs the full quality, CVE audit, and ≥ 95% branch coverage gate, verifies the Git tag matches `pyproject.toml`, builds and smoke-tests the clean wheel, creates a GitHub Release with the attached `dist/*` artifacts (`needs: build`), and optionally publishes to PyPI via **OIDC Trusted Publishing** (`id-token: write`) when repository variable `ENABLE_PYPI_PUBLISH=true` is enabled.
+- Runs the full quality, CVE audit, and ≥ 95% branch coverage gate, verifies the Git tag matches `pyproject.toml`, builds and smoke-tests the clean wheel, creates a GitHub Release with the attached `dist/*` artifacts (`needs: build`), and optionally:
+  - Publishes sdist + wheel to PyPI via **OIDC Trusted Publishing** (`id-token: write`) when repository variable `ENABLE_PYPI_PUBLISH=true` is enabled.
+  - Builds and pushes multi-architecture (`linux/amd64`, `linux/arm64`) OCI container images from [`Dockerfile`](../Dockerfile) (`pip install ".[serve]"`) to `ghcr.io/damsonaldson/fhirlance` (`packages: write`) when repository variable `ENABLE_GHCR_PUBLISH=true` is enabled.

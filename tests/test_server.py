@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import socket
+import stat
 import sys
 import threading
 import time
@@ -29,6 +30,7 @@ from fhirlance.server import (
     FHIRLanceASGIApp,
     ServeBindOptions,
     ServerConfig,
+    _cleanup_stale_uds,
     create_app,
     create_app_from_env,
     run_server,
@@ -252,14 +254,15 @@ def test_filter_valid_and_invalid_resources() -> None:
     assert "content-type" not in headers
     assert "content-length" not in headers
 
-    # Envoy prefix mode: POST /filter/fhir/R4/Patient and PUT /filter/Patient/p1
+    # Envoy prefix mode: POST /filter/fhir/R4/Patient and PUT /filter/Patient/p1 -> 200 OK
     for method, path in (
         ("POST", "/filter/"),
         ("POST", "/filter/fhir/R4/Patient"),
         ("PUT", "/filter/Patient/p1"),
     ):
-        st, _, b = _asgi_request(app, method, path, body=valid_bytes)
-        assert st == 204
+        st, h, b = _asgi_request(app, method, path, body=valid_bytes)
+        assert st == 200
+        assert h["content-length"] == "0"
         assert b == b""
 
     # Invalid resource -> 422 Unprocessable Entity + OperationOutcome
@@ -271,13 +274,23 @@ def test_filter_valid_and_invalid_resources() -> None:
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "DELETE"])
-@pytest.mark.parametrize("path", ["/filter", "/filter/", "/filter/fhir/R4/Patient/123"])
-def test_filter_passthrough_methods_return_204(method: str, path: str) -> None:
+@pytest.mark.parametrize(
+    ("path", "expected_status"),
+    [
+        ("/filter", 204),
+        ("/filter/", 200),
+        ("/filter/fhir/R4/Patient/123", 200),
+    ],
+)
+def test_filter_passthrough_methods(method: str, path: str, expected_status: int) -> None:
     app = create_app()
     status, headers, body = _asgi_request(app, method, path)
-    assert status == 204
+    assert status == expected_status
     assert body == b""
-    assert headers == {}
+    if expected_status == 204:
+        assert headers == {}
+    else:
+        assert headers == {"content-length": "0"}
 
 
 def test_filter_method_not_allowed_and_warnings_only() -> None:
@@ -987,7 +1000,7 @@ def test_live_uvicorn_tcp_end_to_end() -> None:
 
             valid_bytes = json.dumps(_valid_patient()).encode("utf-8")
             assert _http_call(conn, "POST", "/filter", valid_bytes) == (204, b"")
-            assert _http_call(conn, "GET", "/filter/fhir/R4/Patient/p1") == (204, b"")
+            assert _http_call(conn, "GET", "/filter/fhir/R4/Patient/p1") == (200, b"")
 
             st, body = _http_call(conn, "POST", "/filter", json.dumps(_invalid_patient()).encode())
             assert st == 422
@@ -1068,3 +1081,28 @@ def test_live_uvicorn_uds_end_to_end(tmp_path: Path) -> None:
         thread.join(timeout=5)
         if os.path.exists(uds_path):
             os.unlink(uds_path)
+
+
+def test_cleanup_stale_uds_removes_only_sockets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Missing path is a clean no-op
+    _cleanup_stale_uds(str(tmp_path / "does-not-exist.sock"))
+
+    # Regular file must NOT be unlinked
+    regular_file = tmp_path / "regular.txt"
+    regular_file.write_text("keep", encoding="utf-8")
+    _cleanup_stale_uds(str(regular_file))
+    assert regular_file.exists()
+
+    # Stale socket file IS unlinked (simulated cross-platform via lstat/unlink)
+    fake_sock = str(tmp_path / "stale.sock")
+    unlinked: list[str] = []
+
+    class _FakeStat:
+        st_mode = stat.S_IFSOCK | 0o666
+
+    monkeypatch.setattr(os, "lstat", lambda _p: _FakeStat())
+    monkeypatch.setattr(os, "unlink", lambda p: unlinked.append(str(p)))
+    _cleanup_stale_uds(fake_sock)
+    assert unlinked == [fake_sock]
