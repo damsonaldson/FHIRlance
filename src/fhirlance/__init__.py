@@ -1,4 +1,4 @@
-"""High-performance FHIR R4 structural and multi-IG profile validator."""
+"""High-performance FHIR R4, R4B, and R5 structural and multi-IG profile validator."""
 
 from fhirlance.base import DomainResourceBase, FHIRBaseModel
 from fhirlance.conceptmap import (
@@ -70,7 +70,7 @@ from fhirlance.versions import (
     normalize_fhir_version,
 )
 
-__version__ = "0.4.0"
+__version__ = "1.0.0"
 
 __all__ = [
     "DEFAULT_FHIR_VERSION",

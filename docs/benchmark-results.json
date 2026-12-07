@@ -1,27 +1,27 @@
 {
-  "release_version": "0.3.0",
-  "recorded_at_utc": "2026-11-19 11:08 UTC",
+  "release_version": "1.0.0",
+  "recorded_at_utc": "2026-12-07 23:19 UTC",
   "python_version": "3.13.18",
   "pydantic_version": "2.14.3",
   "platform_info": "Linux 7.0.2-6-pve (x86_64)",
   "corpus_size": 342,
   "r4_resource_types": 146,
   "compiled_ig_profiles": 198,
-  "master_suite_items": 3044,
-  "offline_suite_items": 3034,
-  "coverage_pct": 97.16,
-  "offline_suite_elapsed_s": 26.7,
+  "master_suite_items": 3734,
+  "offline_suite_items": 3722,
+  "coverage_pct": 97.06,
+  "offline_suite_elapsed_s": 38.78,
   "standard_mode": {
-    "elapsed_ms": 41.14,
-    "per_resource_us": 120.29,
-    "resources_per_sec": 8313.5,
-    "speedup_vs_hl7": 854.0
+    "elapsed_ms": 43.84,
+    "per_resource_us": 128.19,
+    "resources_per_sec": 7801.1,
+    "speedup_vs_hl7": 801.3
   },
   "operation_outcome_mode": {
-    "elapsed_ms": 44.84,
-    "per_resource_us": 131.11,
-    "resources_per_sec": 7627.3,
-    "speedup_vs_hl7": 783.5
+    "elapsed_ms": 48.31,
+    "per_resource_us": 141.26,
+    "resources_per_sec": 7079.0,
+    "speedup_vs_hl7": 727.2
   },
   "hl7_baseline_mode": {
     "elapsed_ms": 35130.0,
@@ -29,6 +29,6 @@
     "resources_per_sec": 9.74,
     "speedup_vs_hl7": 1.0
   },
-  "ndjson_1k_standard_ms": 158.54,
-  "ndjson_1k_operation_outcome_ms": 156.22
+  "ndjson_1k_standard_ms": 161.65,
+  "ndjson_1k_operation_outcome_ms": 166.65
 }

@@ -35,7 +35,7 @@ spec:
           memory: "2Gi"
 
     - name: fhirlance-sidecar
-      image: ghcr.io/damsonaldson/fhirlance:0.4.0
+      image: ghcr.io/damsonaldson/fhirlance:1.0.0
       args:
         - serve
         - --uds

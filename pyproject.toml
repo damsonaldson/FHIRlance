@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fhirlance"
-version = "0.4.0"
-description = "High-performance FHIR R4 structural and multi-IG profile validator backed by Pydantic v2 (Rust pydantic-core)."
+version = "1.0.0"
+description = "High-performance FHIR R4, R4B, and R5 structural and multi-IG profile validator backed by Pydantic v2 (Rust pydantic-core)."
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE", "NOTICE"]

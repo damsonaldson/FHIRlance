@@ -10,6 +10,7 @@ import os
 import socket
 import stat
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -1034,61 +1035,63 @@ def test_live_uvicorn_tcp_end_to_end() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix domain sockets require POSIX")
-def test_live_uvicorn_uds_end_to_end(tmp_path: Path) -> None:
-    uds_path = str(tmp_path / "fhirlance.sock")
-    app = create_app()
-    uv_config = uvicorn.Config(
-        app,
-        uds=uds_path,
-        log_level="error",
-        access_log=False,
-    )
-    server = uvicorn.Server(uv_config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
+def test_live_uvicorn_uds_end_to_end() -> None:
+    # Keep the UDS path short so macOS AF_UNIX sun_path (104-byte limit) never overflows.
+    with tempfile.TemporaryDirectory(prefix="fl-", dir="/tmp") as tmpdir:
+        uds_path = str(Path(tmpdir) / "s.sock")
+        app = create_app()
+        uv_config = uvicorn.Config(
+            app,
+            uds=uds_path,
+            log_level="error",
+            access_log=False,
+        )
+        server = uvicorn.Server(uv_config)
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
 
-    class _UnixHTTPConnection(http.client.HTTPConnection):
-        def connect(self) -> None:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(self.timeout)
-            sock.connect(uds_path)
-            self.sock = sock
+        class _UnixHTTPConnection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(self.timeout)
+                sock.connect(uds_path)
+                self.sock = sock
 
-    try:
-        _wait_for_server(server)
-        conn = _UnixHTTPConnection("localhost", timeout=5)
         try:
-            conn.request("GET", "/healthz")
-            resp = conn.getresponse()
-            assert resp.status == 200
-            assert json.loads(resp.read())["status"] == "ok"
+            _wait_for_server(server)
+            conn = _UnixHTTPConnection("localhost", timeout=5)
+            try:
+                conn.request("GET", "/healthz")
+                resp = conn.getresponse()
+                assert resp.status == 200
+                assert json.loads(resp.read())["status"] == "ok"
 
-            conn.request(
-                "POST",
-                "/filter",
-                body=json.dumps(_valid_transaction_bundle()).encode("utf-8"),
-            )
-            resp = conn.getresponse()
-            assert resp.status == 204
-            assert resp.read() == b""
+                conn.request(
+                    "POST",
+                    "/filter",
+                    body=json.dumps(_valid_transaction_bundle()).encode("utf-8"),
+                )
+                resp = conn.getresponse()
+                assert resp.status == 204
+                assert resp.read() == b""
 
-            conn.request(
-                "POST",
-                "/filter",
-                body=json.dumps(_valid_patient()).encode("utf-8"),
-                headers={"X-FHIR-Profile": US_CORE_PATIENT_URL},
-            )
-            resp = conn.getresponse()
-            assert resp.status == 422
-            oo = _assert_valid_operation_outcome(resp.read())
-            assert any(US_CORE_PATIENT_URL in i["diagnostics"] for i in oo["issue"])
+                conn.request(
+                    "POST",
+                    "/filter",
+                    body=json.dumps(_valid_patient()).encode("utf-8"),
+                    headers={"X-FHIR-Profile": US_CORE_PATIENT_URL},
+                )
+                resp = conn.getresponse()
+                assert resp.status == 422
+                oo = _assert_valid_operation_outcome(resp.read())
+                assert any(US_CORE_PATIENT_URL in i["diagnostics"] for i in oo["issue"])
+            finally:
+                conn.close()
         finally:
-            conn.close()
-    finally:
-        server.should_exit = True
-        thread.join(timeout=5)
-        if os.path.exists(uds_path):
-            os.unlink(uds_path)
+            server.should_exit = True
+            thread.join(timeout=5)
+            if os.path.exists(uds_path):
+                os.unlink(uds_path)
 
 
 def test_cleanup_stale_uds_removes_only_sockets(

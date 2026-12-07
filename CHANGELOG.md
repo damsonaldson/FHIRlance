@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.0.0] - 2026-12-07
+
+### Added (Tier 4 — Multi-Version FHIR R4, R4B & R5 Support)
+- **Versioned Schema Packages (`fhirlance.r4`, `fhirlance.r4b`, `fhirlance.r5`)**:
+  - Parameterized [`scripts/generate_models.py`](scripts/generate_models.py) (`VersionTarget`) to compile isolated Pydantic v2 schema packages for **FHIR R4** (`146` resources, `606` resource models, `55` datatype models, `198` profiles, `441` extensions, `3,061` CodeSystems, `7,139` ValueSets), **FHIR R4B** (`141` resources, `625` resource models, `55` datatype models, `43` profiles, `398` extensions, `2,597` CodeSystems, `6,358` ValueSets), and **FHIR R5** (`158` resources, `772` resource models, `61` datatype models, `66` profiles, `2,720` CodeSystems, `6,655` ValueSets).
+  - Kept top-level `fhirlance.resources`, `fhirlance.types`, and `fhirlance.profiles` as zero-overhead backward-compatible R4 re-export shims.
+- **Lazy Multi-Version Registry & Auto-Detection**:
+  - Added [`versions.py`](src/fhirlance/versions.py) (`FhirVersion`, `FhirVersionBundle`, `DEFAULT_FHIR_VERSION`, `SUPPORTED_FHIR_VERSIONS`, `normalize_fhir_version`, `get_version_bundle`) so `r4b` and `r5` packages load lazily on first use without increasing R4 import latency.
+  - Added `--fhir-version {r4,r4b,r5}` to `fhirlance` and `fhirlance serve`, `fhir_version` parameter across Python APIs (`validate_resource`, `validate_dataset`, `stream_validate_dataset`, `validate_to_operation_outcome`, `ServerConfig`), and automatic `fhirVersions` detection from IG `package.json` (`detect_ig_fhir_version`, `resolve_effective_fhir_version` in [`ig_loader.py`](src/fhirlance/ig_loader.py)).
+  - Added R5 primitive `FHIRInteger64` (`base.py`) and R5 `ConceptMap` target canonical / relationship semantics (`conceptmap.py`).
+  - Added [`tests/test_multi_version.py`](tests/test_multi_version.py) and extended CI clean-wheel & OCI container smoke tests to verify R4, R4B, and R5 end to end.
+- **Live Tier 3 Benchmarks & GHCR Publishing**:
+  - Verified live `fhirlance serve` UDS/TCP latency (`~437 µs` p50 single-worker UDS, `5,105 req/s` 4-worker concurrent) and `mmap --stream --parallel` throughput on a `1.0 GiB` NDJSON dataset (`1,040,448` resources in `49.71 s`, `20,931 res/s`).
+  - Enabled `ENABLE_GHCR_PUBLISH=true` for automated multi-arch OCI container publishing to `ghcr.io/damsonaldson/fhirlance`.
+
+### Changed & Fixed
+- **PEP 639 License Metadata**: Migrated `pyproject.toml` to `license = "PolyForm-Noncommercial-1.0.0"`, `license-files = ["LICENSE", "NOTICE"]`, `setuptools>=77.0.0`, and `twine>=6.1.0` (eliminating `setuptools` deprecation warnings).
+- **CI & Test Stability**: Bumped Docker GitHub Actions (`setup-qemu-action@v4`, `setup-buildx-action@v4`, `login-action@v4`, `metadata-action@v6`, `build-push-action@v7`), unpinned `docker/build-push-action@v` in `tests/test_integrations_and_manifests.py`, and fixed an intermittent Windows Winsock `RST` (`WinError 10054`) race on early `413` in `tests/test_server.py`.
+
+---
+
 ## [0.4.0] - 2026-12-02
 
 ### Added (Tier 3 — Server Sidecar, Reference Integrations, Containers & `mmap` Streaming)

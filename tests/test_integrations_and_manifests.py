@@ -18,7 +18,7 @@ def test_version_consistency_across_package_and_manifests() -> None:
     assert match is not None
     expected = match.group(1)
 
-    assert expected == "0.4.0"
+    assert expected == "1.0.0"
     assert fhirlance.__version__ == expected
     assert expected == SERVER_VERSION
 
