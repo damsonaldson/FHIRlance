@@ -58,6 +58,9 @@ omit = [
     "src/fhirlance/types.py",
     "src/fhirlance/resources.py",
     "src/fhirlance/profiles.py",
+    "src/fhirlance/r4/*",
+    "src/fhirlance/r4b/*",
+    "src/fhirlance/r5/*",
 ]
 
 [tool.coverage.report]
@@ -76,6 +79,9 @@ extend-exclude = [
     "src/fhirlance/types.py",
     "src/fhirlance/resources.py",
     "src/fhirlance/profiles.py",
+    "src/fhirlance/r4/*",
+    "src/fhirlance/r4b/*",
+    "src/fhirlance/r5/*",
 ]
 
 [tool.ruff.lint]
@@ -107,10 +113,21 @@ python_version = "3.10"
 strict = true
 plugins = ["pydantic.mypy"]
 files = ["src/fhirlance", "scripts", "tests"]
+exclude = [
+    "^src/fhirlance/(r4|r4b|r5)/",
+    "^src/fhirlance/(types|resources|profiles)\\.py$",
+]
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 
 [[tool.mypy.overrides]]
-module = ["fhirlance.types", "fhirlance.resources", "fhirlance.profiles"]
-follow_imports = "silent"
+module = [
+    "fhirlance.types",
+    "fhirlance.resources",
+    "fhirlance.profiles",
+    "fhirlance.r4.*",
+    "fhirlance.r4b.*",
+    "fhirlance.r5.*",
+]
+follow_imports = "skip"
 ignore_errors = true

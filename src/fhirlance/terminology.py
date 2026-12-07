@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fhirlance.profiles import COMPLETE_CODE_SYSTEMS, VALUE_SET_SPECS
+from fhirlance.versions import default_tx_server_for_version
 
 DEFAULT_TX_SERVER = "https://tx.fhir.org/r4"
 
@@ -87,6 +88,9 @@ def _get_frozen_complete_systems(
         return None
     if systems is COMPLETE_CODE_SYSTEMS:
         return _DEFAULT_FROZEN_COMPLETE_SYSTEMS
+    first_val = next(iter(systems.values()), None)
+    if type(first_val) is frozenset:
+        return systems  # type: ignore[return-value]
     return {k: (v if isinstance(v, frozenset) else frozenset(v)) for k, v in systems.items()}
 
 
@@ -114,20 +118,21 @@ def _lookup_code_system(
 
 def _resolve_tx_mode_and_server(
     tx: str | bool | None,
+    default_server: str = DEFAULT_TX_SERVER,
 ) -> tuple[Literal["local", "remote", "off"], str]:
     if tx is False:
-        return "off", DEFAULT_TX_SERVER
+        return "off", default_server
     if tx is True or tx is None:
-        return "local", DEFAULT_TX_SERVER
+        return "local", default_server
     if isinstance(tx, str):
         cleaned = tx.strip()
         lower = cleaned.lower()
         if lower in _OFF_STRINGS:
-            return "off", DEFAULT_TX_SERVER
+            return "off", default_server
         if lower in _LOCAL_STRINGS:
-            return "local", DEFAULT_TX_SERVER
+            return "local", default_server
         if lower == "remote":
-            return "remote", DEFAULT_TX_SERVER
+            return "remote", default_server
         if cleaned.startswith(("http://", "https://")):
             return "remote", cleaned.rstrip("/")
     raise ValueError(f"Unsupported terminology mode or server URL: {tx!r}")
@@ -138,13 +143,19 @@ def parse_tx_options(
     *,
     strict_extensible: bool = False,
     cache_path: Path | None = None,
+    fhir_version: str | None = None,
 ) -> TxOptions:
     """Parse terminology options from string, boolean, or existing TxOptions."""
     if isinstance(tx, TxOptions):
         new_strict = tx.strict_extensible or strict_extensible
         new_path = cache_path if cache_path is not None else tx.cache_path
         return dataclasses.replace(tx, strict_extensible=new_strict, cache_path=new_path)
-    mode, server = _resolve_tx_mode_and_server(tx)
+    default_server = (
+        default_tx_server_for_version(fhir_version)
+        if fhir_version is not None
+        else DEFAULT_TX_SERVER
+    )
+    mode, server = _resolve_tx_mode_and_server(tx, default_server=default_server)
     return TxOptions(
         mode=mode,
         server=server,

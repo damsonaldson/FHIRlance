@@ -7,8 +7,8 @@ from functools import lru_cache
 from typing import Any
 
 from fhirlance.profile_engine import CompiledConstraint, check_constraints, compile_constraints
-from fhirlance.profiles import BASE_RESOURCE_CONSTRAINTS
 from fhirlance.specialized_invariants import SPECIALIZED_INVARIANT_CHECKS
+from fhirlance.versions import FhirVersion, get_version_bundle
 
 _OBS_VALUE_FIELDS = (
     "valueQuantity",
@@ -22,6 +22,8 @@ _OBS_VALUE_FIELDS = (
     "valueTime",
     "valueDateTime",
     "valuePeriod",
+    "valueAttachment",
+    "valueReference",
 )
 _COND_ABATEMENT_FIELDS = (
     "abatementDateTime",
@@ -210,18 +212,28 @@ def _check_bundle_invariants(resource: dict[str, Any]) -> list[str]:
     return issues
 
 
-_RESOURCE_INVARIANT_CHECKS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
-    **SPECIALIZED_INVARIANT_CHECKS,
+_CORE_INVARIANT_CHECKS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
     "Patient": _check_patient_invariants,
     "Observation": _check_observation_invariants,
     "Condition": _check_condition_invariants,
     "Bundle": _check_bundle_invariants,
 }
 
+_RESOURCE_INVARIANT_CHECKS: dict[str, Callable[[dict[str, Any]], list[str]]] = {
+    **SPECIALIZED_INVARIANT_CHECKS,
+    **_CORE_INVARIANT_CHECKS,
+}
 
-@lru_cache(maxsize=256)
-def _compiled_base_constraints(rtype: str) -> tuple[CompiledConstraint, ...]:
-    raw = BASE_RESOURCE_CONSTRAINTS.get(rtype)
+_VERSION_INVARIANT_CHECKS: dict[FhirVersion, dict[str, Callable[[dict[str, Any]], list[str]]]] = {
+    "r4": _RESOURCE_INVARIANT_CHECKS,
+    "r4b": _RESOURCE_INVARIANT_CHECKS,
+    "r5": _CORE_INVARIANT_CHECKS,
+}
+
+
+@lru_cache(maxsize=512)
+def _compiled_base_constraints(version: FhirVersion, rtype: str) -> tuple[CompiledConstraint, ...]:
+    raw = get_version_bundle(version).base_resource_constraints.get(rtype)
     if not raw:
         return ()
     return compile_constraints(raw)
@@ -295,15 +307,16 @@ def check_fhirpath_invariants(
     *,
     warnings_out: list[str] | None = None,
     bundle_index: dict[str, dict[str, Any]] | None = None,
+    fhir_version: FhirVersion = "r4",
 ) -> list[str]:
     """Evaluate core FHIRPath invariants beyond structural schema and cardinality."""
     issues = _check_narrative_txt_1(resource)
     if "contained" in resource:
         issues.extend(_check_contained_invariants(resource))
-    checker = _RESOURCE_INVARIANT_CHECKS.get(rtype)
+    checker = _VERSION_INVARIANT_CHECKS[fhir_version].get(rtype)
     if checker is not None:
         issues.extend(checker(resource))
-    base_constraints = _compiled_base_constraints(rtype)
+    base_constraints = _compiled_base_constraints(fhir_version, rtype)
     if base_constraints:
         issues.extend(
             check_constraints(

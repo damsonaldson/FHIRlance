@@ -26,12 +26,23 @@ from fhirlance.server import (
     ServerConfig,
     run_server,
 )
+from fhirlance.versions import SUPPORTED_FHIR_VERSIONS
 
 _MAX_DISPLAYED_ISSUES = 20
 _CLI_USAGE_EXIT_CODE = 2
 
 
 def _add_validation_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--fhir-version",
+        choices=SUPPORTED_FHIR_VERSIONS,
+        default=None,
+        dest="fhir_version",
+        help=(
+            "Target FHIR version: r4, r4b, or r5 "
+            "(default: auto-detected from -ig package.json, else r4)"
+        ),
+    )
     parser.add_argument(
         "-ig",
         "--ig",
@@ -238,6 +249,7 @@ def _run_serve_command(serve_argv: list[str]) -> int:
         enforce_must_support=args.enforce_must_support,
         unknown_profile=args.unknown_profile,
         max_body_bytes=args.max_body_bytes,
+        fhir_version=args.fhir_version,
     )
     bind = ServeBindOptions(
         host=args.host,
@@ -287,8 +299,9 @@ def _run_stream_command(args: argparse.Namespace, effective_format: str) -> int:
             best_practice=args.best_practice,
             enforce_must_support=args.enforce_must_support,
             unknown_profile=args.unknown_profile,
+            fhir_version=args.fhir_version,
         )
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return _CLI_USAGE_EXIT_CODE
 
@@ -352,8 +365,9 @@ def main(argv: list[str] | None = None) -> int:
             best_practice=args.best_practice,
             enforce_must_support=args.enforce_must_support,
             unknown_profile=args.unknown_profile,
+            fhir_version=args.fhir_version,
         )
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return _CLI_USAGE_EXIT_CODE
 

@@ -32,12 +32,14 @@ from fhirlance.formatters import (
 )
 from fhirlance.ig_loader import (
     clear_ig_cache,
+    detect_ig_fhir_version,
     load_compiled_ig_extensions,
     load_compiled_ig_profiles,
     load_ig_concept_maps,
     load_raw_ig_extensions,
     load_raw_ig_profiles,
     register_ig,
+    resolve_effective_fhir_version,
 )
 from fhirlance.profiles import EXTENSION_CONSTRAINTS, PROFILE_CONSTRAINTS
 from fhirlance.resource_validator import validate_resource
@@ -59,20 +61,32 @@ from fhirlance.terminology import (
     validate_standalone_codings,
 )
 from fhirlance.validator import validate_dataset_structural
+from fhirlance.versions import (
+    DEFAULT_FHIR_VERSION,
+    SUPPORTED_FHIR_VERSIONS,
+    FhirVersion,
+    FhirVersionBundle,
+    get_version_bundle,
+    normalize_fhir_version,
+)
 
 __version__ = "0.4.0"
 
 __all__ = [
+    "DEFAULT_FHIR_VERSION",
     "EXTENSION_CONSTRAINTS",
     "PROFILE_CONSTRAINTS",
     "RESOURCE_MODELS",
     "STREAM_OUTPUT_FORMATS",
+    "SUPPORTED_FHIR_VERSIONS",
     "SUPPORTED_OUTPUT_FORMATS",
     "ConceptMapRegistry",
     "ConceptMapSpec",
     "DomainResourceBase",
     "FHIRBaseModel",
     "FHIRLanceASGIApp",
+    "FhirVersion",
+    "FhirVersionBundle",
     "NdjsonByteChunk",
     "ServeBindOptions",
     "ServerConfig",
@@ -90,8 +104,10 @@ __all__ = [
     "dataset_to_junit_xml",
     "dataset_to_operation_outcome",
     "dataset_to_sarif",
+    "detect_ig_fhir_version",
     "format_dataset_report",
     "format_stream_record",
+    "get_version_bundle",
     "issues_to_operation_outcome",
     "iter_ndjson_byte_chunks",
     "load_compiled_ig_extensions",
@@ -100,9 +116,11 @@ __all__ = [
     "load_raw_ig_extensions",
     "load_raw_ig_profiles",
     "loads_strict_json",
+    "normalize_fhir_version",
     "parse_concept_map",
     "parse_tx_options",
     "register_ig",
+    "resolve_effective_fhir_version",
     "run_server",
     "stream_validate_dataset",
     "translate_code",

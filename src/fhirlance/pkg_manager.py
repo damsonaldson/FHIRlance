@@ -24,7 +24,19 @@ _REGISTRY_URLS = (
     "https://packages.fhir.org",
     "https://packages.simplifier.net",
 )
-_SKIPPED_CORE_PACKAGES = frozenset({"hl7.fhir.r4.core", "hl7.fhir.r4.examples"})
+_SKIPPED_CORE_PACKAGES = frozenset(
+    {
+        "hl7.fhir.r4.core",
+        "hl7.fhir.r4.examples",
+        "hl7.fhir.r4.expansions",
+        "hl7.fhir.r4b.core",
+        "hl7.fhir.r4b.examples",
+        "hl7.fhir.r4b.expansions",
+        "hl7.fhir.r5.core",
+        "hl7.fhir.r5.examples",
+        "hl7.fhir.r5.expansions",
+    }
+)
 
 
 def _validate_pkg_part(value: str, label: str) -> str:
@@ -96,21 +108,24 @@ def _extract_deps_dict(raw_data: Any) -> dict[str, str]:
     return validated
 
 
-def _read_json_bytes(raw_bytes: bytes) -> dict[str, str]:
+def _parse_manifest_bytes(raw_bytes: bytes) -> dict[str, Any]:
     try:
         parsed = json.loads(raw_bytes.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
         return {}
-    return _extract_deps_dict(parsed)
+    return parsed if isinstance(parsed, dict) else {}
 
 
-def _read_deps_from_tarball(source: Path) -> dict[str, str]:
+def _read_manifest_from_tarball(source: Path) -> dict[str, Any]:
     try:
         with tarfile.open(source, "r:gz") as tar:
             for count, member in enumerate(tar, start=1):
                 if count > _MAX_TAR_MEMBERS:
                     raise ValueError(f"Tarball exceeds maximum member limit of {_MAX_TAR_MEMBERS}")
-                norm = member.name.replace("\\", "/").lstrip("./")
+                raw_name = member.name.replace("\\", "/")
+                if raw_name.startswith("/") or ".." in PurePosixPath(raw_name).parts:
+                    continue
+                norm = raw_name[2:] if raw_name.startswith("./") else raw_name
                 if norm not in {"package/package.json", "package.json"} or not member.isfile():
                     continue
                 extracted = tar.extractfile(member)
@@ -119,26 +134,46 @@ def _read_deps_from_tarball(source: Path) -> dict[str, str]:
                 raw_bytes = extracted.read(_MAX_TAR_MEMBER_BYTES + 1)
                 if len(raw_bytes) > _MAX_TAR_MEMBER_BYTES:
                     raise ValueError("package.json exceeds maximum member byte limit")
-                return _read_json_bytes(raw_bytes)
+                return _parse_manifest_bytes(raw_bytes)
     except (tarfile.TarError, OSError):
         return {}
     return {}
 
 
-def read_package_dependencies(source: Path) -> dict[str, str]:
-    """Read `dependencies` from package/package.json in a directory or .tgz tarball."""
+_ARCHIVE_SUFFIXES = frozenset({".tgz", ".gz", ".tar"})
+
+
+def read_package_manifest(source: Path) -> dict[str, Any]:
+    """Read package/package.json dict from a directory or .tgz tarball."""
     if source.is_dir():
         for rel in (Path("package") / "package.json", Path("package.json")):
             candidate = source / rel
             if candidate.is_file():
                 try:
-                    return _read_json_bytes(candidate.read_bytes())
+                    return _parse_manifest_bytes(candidate.read_bytes())
                 except OSError:
                     return {}
         return {}
-    if source.is_file():
-        return _read_deps_from_tarball(source)
+    if source.is_file() and source.suffix.lower() in _ARCHIVE_SUFFIXES:
+        return _read_manifest_from_tarball(source)
     return {}
+
+
+def read_package_dependencies(source: Path) -> dict[str, str]:
+    """Read `dependencies` from package/package.json in a directory or .tgz tarball."""
+    return _extract_deps_dict(read_package_manifest(source))
+
+
+def read_package_fhir_versions(source: Path) -> list[str]:
+    """Read `fhirVersions` list from package/package.json in a directory or .tgz tarball."""
+    manifest = read_package_manifest(source)
+    raw = manifest.get("fhirVersions")
+    if isinstance(raw, list):
+        return [v for v in raw if isinstance(v, str) and v.strip()]
+    single = manifest.get("fhirVersion")
+    if isinstance(single, str) and single.strip():
+        return [single]
+    return []
 
 
 def resolve_transitive_packages(

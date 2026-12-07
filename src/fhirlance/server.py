@@ -12,14 +12,18 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl
 
 from fhirlance.dataset import loads_strict_json
-from fhirlance.extensions import COMPILED_EXTENSIONS
 from fhirlance.formatters import issues_to_operation_outcome
-from fhirlance.ig_loader import load_compiled_ig_bundle
-from fhirlance.profile_engine import COMPILED_PROFILES
-from fhirlance.profiles import COMPLETE_CODE_SYSTEMS, VALUE_SET_SPECS
+from fhirlance.ig_loader import load_compiled_ig_bundle, resolve_effective_fhir_version
 from fhirlance.resource_validator import validate_resource
-from fhirlance.resources import RESOURCE_MODELS
 from fhirlance.terminology import TxOptions, parse_tx_options
+from fhirlance.versions import (
+    FhirVersion,
+    FhirVersionBundle,
+    get_compiled_extensions,
+    get_compiled_profiles,
+    get_version_bundle,
+    normalize_fhir_version,
+)
 
 if TYPE_CHECKING:
     from fhirlance.extensions import CompiledExtension
@@ -85,6 +89,7 @@ class ServerConfig:
     enforce_must_support: bool = False
     unknown_profile: str = "ignore"
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
+    fhir_version: str | None = None
 
     def validate(self) -> TxOptions:
         """Validate configuration invariants and return parsed ``TxOptions``."""
@@ -95,7 +100,12 @@ class ServerConfig:
                 f"Invalid unknown_profile mode {self.unknown_profile!r}; "
                 "expected one of 'ignore', 'warning', 'error'"
             )
-        return parse_tx_options(self.tx, strict_extensible=self.strict_extensible)
+        effective_ver = normalize_fhir_version(self.fhir_version)
+        return parse_tx_options(
+            self.tx,
+            strict_extensible=self.strict_extensible,
+            fhir_version=effective_ver,
+        )
 
     def to_json(self) -> str:
         """Serialize configuration to JSON for multi-worker process handoff."""
@@ -108,6 +118,7 @@ class ServerConfig:
                 "enforce_must_support": self.enforce_must_support,
                 "unknown_profile": self.unknown_profile,
                 "max_body_bytes": self.max_body_bytes,
+                "fhir_version": self.fhir_version,
             }
         )
 
@@ -123,6 +134,9 @@ class ServerConfig:
         max_bytes = data.get("max_body_bytes", DEFAULT_MAX_BODY_BYTES)
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
             raise TypeError("ServerConfig 'max_body_bytes' must be an integer")
+        raw_ver = data.get("fhir_version")
+        if raw_ver is not None and not isinstance(raw_ver, str):
+            raise TypeError("ServerConfig 'fhir_version' must be a string or null")
         return cls(
             ig_sources=tuple(raw_igs),
             tx=_require_str(data, "tx", "local"),
@@ -131,6 +145,7 @@ class ServerConfig:
             enforce_must_support=_require_bool(data, "enforce_must_support", False),
             unknown_profile=_require_str(data, "unknown_profile", "ignore"),
             max_body_bytes=max_bytes,
+            fhir_version=raw_ver,
         )
 
 
@@ -441,22 +456,33 @@ class FHIRLanceASGIApp:
     def __init__(self, config: ServerConfig | None = None) -> None:
         """Initialize compiled IG maps, terminology options, and static metadata responses."""
         self.config: ServerConfig = config or ServerConfig()
-        self.tx_options: TxOptions = self.config.validate()
+        self.config.validate()
+        self.fhir_version: FhirVersion = resolve_effective_fhir_version(
+            self.config.fhir_version, self.config.ig_sources
+        )
+        self.tx_options: TxOptions = parse_tx_options(
+            self.config.tx,
+            strict_extensible=self.config.strict_extensible,
+            fhir_version=self.fhir_version,
+        )
+        self._bundle: FhirVersionBundle = get_version_bundle(self.fhir_version)
         self.compiled_profiles: dict[str, CompiledProfile]
         self.compiled_extensions: dict[str, CompiledExtension]
         if self.config.ig_sources:
             self.compiled_profiles, self.compiled_extensions = load_compiled_ig_bundle(
-                self.config.ig_sources
+                self.config.ig_sources,
+                fhir_version=self.fhir_version,
             )
         else:
-            self.compiled_profiles = COMPILED_PROFILES
-            self.compiled_extensions = COMPILED_EXTENSIONS
+            self.compiled_profiles = get_compiled_profiles(self.fhir_version)
+            self.compiled_extensions = get_compiled_extensions(self.fhir_version)
 
         self._healthz_bytes: bytes = _encode_json_bytes(
             {
                 "status": "ok",
                 "version": _VERSION,
-                "resources": len(RESOURCE_MODELS),
+                "fhir_version": self.fhir_version,
+                "resources": len(self._bundle.resource_models),
                 "profiles": len(self.compiled_profiles),
                 "extensions": len(self.compiled_extensions),
                 "tx_mode": self.tx_options.mode,
@@ -465,17 +491,18 @@ class FHIRLanceASGIApp:
         self._igs_bytes: bytes = _encode_json_bytes(
             {
                 "version": _VERSION,
+                "fhir_version": self.fhir_version,
                 "tx_mode": self.tx_options.mode,
                 "strict_extensible": self.config.strict_extensible,
                 "best_practice": self.config.best_practice,
                 "enforce_must_support": self.config.enforce_must_support,
                 "unknown_profile": self.config.unknown_profile,
                 "ig_sources": list(self.config.ig_sources),
-                "resource_count": len(RESOURCE_MODELS),
+                "resource_count": len(self._bundle.resource_models),
                 "profile_count": len(self.compiled_profiles),
                 "extension_count": len(self.compiled_extensions),
-                "code_system_count": len(COMPLETE_CODE_SYSTEMS),
-                "value_set_count": len(VALUE_SET_SPECS),
+                "code_system_count": len(self._bundle.complete_code_systems),
+                "value_set_count": len(self._bundle.value_set_specs),
                 "profiles": sorted(self.compiled_profiles.keys()),
             }
         )
@@ -511,6 +538,7 @@ class FHIRLanceASGIApp:
             payload,
             profile_urls=profile_urls or None,
             ig_sources=self.compiled_profiles,
+            fhir_version=self.fhir_version,
             tx=self.tx_options,
             _warnings_out=warnings,
             _compiled_extensions=self.compiled_extensions,
@@ -659,10 +687,10 @@ class FHIRLanceASGIApp:
         if method != "POST":
             await _send_method_not_allowed(send, method, b"POST")
             return
-        if expected_type not in RESOURCE_MODELS:
+        if expected_type not in self._bundle.resource_models:
             outcome = _make_error_outcome(
                 "not-found",
-                f"Unknown FHIR R4 resourceType: '{expected_type}'",
+                f"Unknown FHIR {self.fhir_version.upper()} resourceType: '{expected_type}'",
             )
             await _send_operation_outcome(send, 404, outcome)
             return
@@ -760,7 +788,10 @@ def run_server(
         # pinning an unused ASGI app instance in the supervisor process.
         effective_config.validate()
         if effective_config.ig_sources:
-            load_compiled_ig_bundle(effective_config.ig_sources)
+            load_compiled_ig_bundle(
+                effective_config.ig_sources,
+                fhir_version=effective_config.fhir_version,
+            )
         prev_env = os.environ.get(SERVE_CONFIG_ENV)
         os.environ[SERVE_CONFIG_ENV] = effective_config.to_json()
         try:

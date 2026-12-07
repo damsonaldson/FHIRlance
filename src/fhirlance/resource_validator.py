@@ -2,38 +2,29 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
 from fhirlance.base import FHIRBaseModel
-from fhirlance.extensions import COMPILED_EXTENSIONS, CompiledExtension, validate_extensions
-from fhirlance.ig_loader import load_compiled_ig_bundle
+from fhirlance.extensions import CompiledExtension, validate_extensions
+from fhirlance.ig_loader import load_compiled_ig_bundle_with_version
 from fhirlance.invariants import check_fhirpath_invariants
 from fhirlance.primitive_extensions import (
     has_primitive_extension_error,
     strip_and_validate_primitive_extensions,
 )
 from fhirlance.profile_engine import (
-    COMPILED_PROFILES,
     extract_relative_ref,
     resolve_nodes,
     validate_single_profile,
-)
-from fhirlance.profiles import (
-    BASE_RESOURCE_BINDINGS,
-    COMPLETE_CODE_SYSTEMS,
-    COMPLEX_TYPE_BINDINGS,
-    PREFERRED_RESOURCE_BINDINGS,
-    VALUE_SET_SPECS,
 )
 from fhirlance.questionnaire import (
     validate_questionnaire_response_against_questionnaire,
     validate_questionnaire_semantics,
 )
-from fhirlance.resources import RESOURCE_MODELS
 from fhirlance.terminology import (
     TerminologyResult,
     TxOptions,
@@ -42,9 +33,17 @@ from fhirlance.terminology import (
     scan_and_validate_standalone_codings,
     validate_binding_value,
 )
+from fhirlance.versions import (
+    FhirVersion,
+    FhirVersionBundle,
+    get_compiled_extensions,
+    get_compiled_profiles,
+    get_version_bundle,
+    normalize_fhir_version,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
     from pathlib import Path
 
     from fhirlance.profile_engine import CompiledProfile
@@ -112,6 +111,7 @@ class _BindingValidationCtx:
     issues: list[str]
     warnings: list[str] | None
     skip_paths: set[str] | None
+    bundle: FhirVersionBundle = field(default_factory=lambda: get_version_bundle("r4"))
 
 
 def _unwrap_model_type(annotation: Any) -> type[FHIRBaseModel] | None:
@@ -125,7 +125,8 @@ def _unwrap_model_type(annotation: Any) -> type[FHIRBaseModel] | None:
 
 
 @cache
-def _can_reach_complex_binding(model_cls: type[FHIRBaseModel]) -> bool:
+def _can_reach_complex_binding(version: FhirVersion, model_cls: type[FHIRBaseModel]) -> bool:
+    complex_bindings = get_version_bundle(version).complex_type_bindings
     stack: list[type[FHIRBaseModel]] = [model_cls]
     seen: set[type[FHIRBaseModel]] = set()
     while stack:
@@ -133,7 +134,7 @@ def _can_reach_complex_binding(model_cls: type[FHIRBaseModel]) -> bool:
         if curr in seen:
             continue
         seen.add(curr)
-        if curr.__name__ in COMPLEX_TYPE_BINDINGS:
+        if curr.__name__ in complex_bindings:
             return True
         for field_name, field_info in curr.model_fields.items():
             if field_name in ("extension", "modifierExtension"):
@@ -145,13 +146,15 @@ def _can_reach_complex_binding(model_cls: type[FHIRBaseModel]) -> bool:
 
 
 @cache
-def _complex_binding_plan(model_cls: type[FHIRBaseModel]) -> tuple[_ComplexFieldStep, ...]:
+def _complex_binding_plan(
+    version: FhirVersion, model_cls: type[FHIRBaseModel]
+) -> tuple[_ComplexFieldStep, ...]:
     steps: list[_ComplexFieldStep] = []
     for field_name, field_info in model_cls.model_fields.items():
         if field_name in ("extension", "modifierExtension"):
             continue
         child_model = _unwrap_model_type(field_info.annotation)
-        if child_model is None or not _can_reach_complex_binding(child_model):
+        if child_model is None or not _can_reach_complex_binding(version, child_model):
             continue
         steps.append(
             _ComplexFieldStep(
@@ -172,7 +175,7 @@ class _CompiledBindingEntry:
 
 
 def _compile_binding_map(
-    raw_bindings: dict[str, dict[str, str]] | None,
+    raw_bindings: Mapping[str, Mapping[str, str]] | None,
 ) -> tuple[_CompiledBindingEntry, ...]:
     if not raw_bindings:
         return ()
@@ -193,18 +196,22 @@ def _compile_binding_map(
 
 
 @cache
-def _compiled_base_bindings(rtype: str) -> tuple[_CompiledBindingEntry, ...]:
-    return _compile_binding_map(BASE_RESOURCE_BINDINGS.get(rtype))
+def _compiled_base_bindings(version: FhirVersion, rtype: str) -> tuple[_CompiledBindingEntry, ...]:
+    return _compile_binding_map(get_version_bundle(version).base_resource_bindings.get(rtype))
 
 
 @cache
-def _compiled_complex_bindings(type_name: str) -> tuple[_CompiledBindingEntry, ...]:
-    return _compile_binding_map(COMPLEX_TYPE_BINDINGS.get(type_name))
+def _compiled_complex_bindings(
+    version: FhirVersion, type_name: str
+) -> tuple[_CompiledBindingEntry, ...]:
+    return _compile_binding_map(get_version_bundle(version).complex_type_bindings.get(type_name))
 
 
 @cache
-def _compiled_preferred_bindings(rtype: str) -> tuple[_CompiledBindingEntry, ...]:
-    raw = PREFERRED_RESOURCE_BINDINGS.get(rtype)
+def _compiled_preferred_bindings(
+    version: FhirVersion, rtype: str
+) -> tuple[_CompiledBindingEntry, ...]:
+    raw = get_version_bundle(version).preferred_resource_bindings.get(rtype)
     if not raw:
         return ()
     return _compile_binding_map(
@@ -236,7 +243,7 @@ def _check_best_practice_warnings(
             "Warning: BestPractice[obs-performer]: Observation should have a performer"
         )
     if ctx.tx_options.mode != "off":
-        pref_bindings = _compiled_preferred_bindings(rtype)
+        pref_bindings = _compiled_preferred_bindings(ctx.bundle.version, rtype)
         if pref_bindings:
             _check_bindings_for_node(resource, pref_bindings, rtype, ctx)
 
@@ -253,8 +260,8 @@ def _apply_binding_values(
         entry.value_set,
         entry.strength,
         ctx.tx_options,
-        vs_spec=_lookup_value_set(entry.value_set, VALUE_SET_SPECS),
-        complete_systems=COMPLETE_CODE_SYSTEMS,
+        vs_spec=_lookup_value_set(entry.value_set, ctx.bundle.value_set_specs),
+        complete_systems=ctx.bundle.frozen_complete_code_systems,
     )
     ctx.issues.extend(res.errors)
     if ctx.warnings is not None and res.warnings:
@@ -313,10 +320,11 @@ def _walk_complex_bindings(
     current_path: str,
     ctx: _BindingValidationCtx,
 ) -> None:
-    type_bindings = _compiled_complex_bindings(model_cls.__name__)
+    ver = ctx.bundle.version
+    type_bindings = _compiled_complex_bindings(ver, model_cls.__name__)
     if type_bindings:
         _check_bindings_for_node(node, type_bindings, current_path, ctx)
-    for step in _complex_binding_plan(model_cls):
+    for step in _complex_binding_plan(ver, model_cls):
         child = node.get(step.json_key)
         if child is None:
             continue
@@ -330,7 +338,7 @@ def _validate_base_bindings(
     rtype: str,
     ctx: _BindingValidationCtx,
 ) -> None:
-    base_bindings = _compiled_base_bindings(rtype)
+    base_bindings = _compiled_base_bindings(ctx.bundle.version, rtype)
     if not base_bindings:
         return
     _check_bindings_for_node(resource, base_bindings, rtype, ctx)
@@ -348,22 +356,33 @@ def _validate_bindings_and_append_standalone(
     warnings: list[str] | None = kwargs.get("warnings")
     if warnings is not None and standalone_res.warnings:
         warnings.extend(standalone_res.warnings)
+    bundle: FhirVersionBundle = kwargs["bundle"]
     ctx = _BindingValidationCtx(
         tx_options=tx_options,
         issues=issues,
         warnings=warnings,
         skip_paths=kwargs.get("skip_paths"),
+        bundle=bundle,
     )
     _validate_base_bindings(resource, rtype, ctx)
-    model_cls: type[FHIRBaseModel] | None = kwargs.get("model_cls") or RESOURCE_MODELS.get(rtype)
+    model_cls: type[FHIRBaseModel] | None = kwargs.get("model_cls") or bundle.resource_models.get(
+        rtype
+    )
     if model_cls is not None:
         _walk_complex_bindings(resource, model_cls, rtype, ctx)
 
 
-def _build_bundle_index(resource: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+def _build_bundle_index(
+    resource: dict[str, Any],
+    *,
+    resource_models: Mapping[str, Any] | None = None,
+) -> dict[str, dict[str, Any]] | None:
     entries = resource.get("entry")
     if not isinstance(entries, list):
         return None
+    effective_models = (
+        resource_models if resource_models is not None else get_version_bundle("r4").resource_models
+    )
     index: dict[str, dict[str, Any]] = {}
     for entry in entries:
         if not isinstance(entry, dict):
@@ -374,7 +393,7 @@ def _build_bundle_index(resource: dict[str, Any]) -> dict[str, dict[str, Any]] |
         full_url = entry.get("fullUrl")
         if isinstance(full_url, str) and full_url:
             index[full_url] = entry_res
-            rel_ref = extract_relative_ref(full_url)
+            rel_ref = extract_relative_ref(full_url, effective_models)
             if rel_ref is not None:
                 index.setdefault(rel_ref, entry_res)
         e_rtype = entry_res.get("resourceType")
@@ -400,6 +419,7 @@ def _validate_nested_resources(
     best_practice = bool(kwargs.get("best_practice", False))
     enforce_must_support = bool(kwargs.get("enforce_must_support", False))
     unknown_profile = str(kwargs.get("unknown_profile", "ignore"))
+    fhir_version: FhirVersion = kwargs.get("fhir_version", "r4")
     issues: list[str] = []
     contained = resource.get("contained")
     if isinstance(contained, list):
@@ -416,6 +436,7 @@ def _validate_nested_resources(
                 best_practice=best_practice,
                 enforce_must_support=enforce_must_support,
                 unknown_profile=unknown_profile,
+                fhir_version=fhir_version,
             )
             issues.extend(f"contained[{idx}]: {msg}" for msg in sub_issues)
             if warnings_out is not None and sub_warnings:
@@ -436,6 +457,7 @@ def _validate_nested_resources(
                     best_practice=best_practice,
                     enforce_must_support=enforce_must_support,
                     unknown_profile=unknown_profile,
+                    fhir_version=fhir_version,
                 )
                 issues.extend(f"entry[{idx}].resource: {msg}" for msg in sub_issues)
                 if warnings_out is not None and sub_warnings:
@@ -446,13 +468,21 @@ def _validate_nested_resources(
 def _resolve_compiled_maps(
     ig_sources: Sequence[str | Path] | dict[str, CompiledProfile] | None,
     ext_override: dict[str, CompiledExtension] | None,
-) -> tuple[dict[str, CompiledProfile] | None, dict[str, CompiledExtension]]:
+    *,
+    fhir_version: str | None = None,
+) -> tuple[FhirVersion, dict[str, CompiledProfile] | None, dict[str, CompiledExtension]]:
     if isinstance(ig_sources, dict):
-        return ig_sources, ext_override if ext_override is not None else COMPILED_EXTENSIONS
+        ver = normalize_fhir_version(fhir_version)
+        default_exts = get_compiled_extensions(ver)
+        return ver, ig_sources, ext_override if ext_override is not None else default_exts
     if ig_sources:
-        prof_map, ext_map = load_compiled_ig_bundle(ig_sources)
-        return prof_map, ext_override if ext_override is not None else ext_map
-    return None, ext_override if ext_override is not None else COMPILED_EXTENSIONS
+        ver, prof_map, ext_map = load_compiled_ig_bundle_with_version(
+            ig_sources, fhir_version=fhir_version
+        )
+        return ver, prof_map, ext_override if ext_override is not None else ext_map
+    ver = normalize_fhir_version(fhir_version)
+    default_exts = get_compiled_extensions(ver)
+    return ver, None, ext_override if ext_override is not None else default_exts
 
 
 def _resolve_questionnaire(
@@ -493,11 +523,13 @@ def _validate_specialized_semantics(
     bundle_index: dict[str, dict[str, Any]] | None,
     kwargs: dict[str, Any],
 ) -> list[str]:
+    vs_specs: Mapping[str, Any] | None = kwargs.get("_value_set_specs")
     if rtype == "Questionnaire":
         return validate_questionnaire_semantics(
             resource,
             tx_options=tx_options,
             warnings_out=kwargs.get("_warnings_out"),
+            value_set_specs=vs_specs,
         )
     if rtype == "QuestionnaireResponse":
         q_override = kwargs.get("questionnaire_resource")
@@ -506,7 +538,7 @@ def _validate_specialized_semantics(
             q_res = _resolve_questionnaire(q_ref, bundle_index, resource.get("contained"))
         if q_res is not None:
             return validate_questionnaire_response_against_questionnaire(
-                resource, q_res, tx_options=tx_options
+                resource, q_res, tx_options=tx_options, value_set_specs=vs_specs
             )
     return []
 
@@ -515,16 +547,73 @@ def _resolve_bundle_index(
     resource: dict[str, Any],
     rtype: str,
     kwargs: dict[str, Any],
+    resource_models: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]] | None:
     bundle_index: dict[str, dict[str, Any]] | None = kwargs.get("_bundle_index") or kwargs.get(
         "bundle_index"
     )
     if rtype != "Bundle":
         return bundle_index
-    inner_index = _build_bundle_index(resource)
+    inner_index = _build_bundle_index(resource, resource_models=resource_models)
     if inner_index is None:
         return bundle_index
     return {**bundle_index, **inner_index} if bundle_index is not None else inner_index
+
+
+def _validate_terminology_and_extensions(
+    resource: dict[str, Any],
+    model_cls: type[FHIRBaseModel],
+    rtype: str,
+    issues: list[str],
+    **kwargs: Any,
+) -> None:
+    tx_options: TxOptions = kwargs["tx_options"]
+    bundle: FhirVersionBundle = kwargs["bundle"]
+    ext_dict: dict[str, CompiledExtension] = kwargs["ext_dict"]
+    warnings_out: list[str] | None = kwargs.get("warnings_out")
+    profile_bound_paths: set[str] = kwargs["profile_bound_paths"]
+    if tx_options.mode != "off":
+        standalone_res, has_extensions = scan_and_validate_standalone_codings(
+            resource, tx_options, complete_systems=bundle.frozen_complete_code_systems
+        )
+        if has_extensions:
+            issues.extend(
+                validate_extensions(
+                    resource,
+                    model_cls,
+                    rtype,
+                    compiled_extensions=ext_dict,
+                    tx=tx_options,
+                    _complete_systems=bundle.frozen_complete_code_systems,
+                    _resource_models=bundle.resource_models,
+                    _warnings_out=warnings_out,
+                    _skip_precheck=True,
+                )
+            )
+        _validate_bindings_and_append_standalone(
+            resource,
+            rtype,
+            tx_options,
+            issues,
+            standalone_res=standalone_res,
+            warnings=warnings_out,
+            skip_paths=profile_bound_paths,
+            model_cls=model_cls,
+            bundle=bundle,
+        )
+    else:
+        issues.extend(
+            validate_extensions(
+                resource,
+                model_cls,
+                rtype,
+                compiled_extensions=ext_dict,
+                tx=tx_options,
+                _complete_systems=bundle.frozen_complete_code_systems,
+                _resource_models=bundle.resource_models,
+                _warnings_out=warnings_out,
+            )
+        )
 
 
 def validate_resource(
@@ -532,9 +621,10 @@ def validate_resource(
     *,
     profile_urls: list[str] | tuple[str, ...] | None = None,
     ig_sources: Sequence[str | Path] | dict[str, CompiledProfile] | None = None,
+    fhir_version: str | None = None,
     **kwargs: Any,
 ) -> list[str]:
-    """Validate any FHIR R4 resource structurally, recursively, and against IG profiles."""
+    """Validate any FHIR R4/R4B/R5 resource structurally, recursively, and against IG profiles."""
     depth: int = int(kwargs.get("_depth", 0))
     if depth > _MAX_RECURSION_DEPTH:
         return [f"Maximum resource nesting depth ({_MAX_RECURSION_DEPTH}) exceeded"]
@@ -545,9 +635,13 @@ def validate_resource(
     if not rtype or type(rtype) is not str:
         return ["Missing required field: 'resourceType'"]
 
-    model_cls = RESOURCE_MODELS.get(rtype)
+    ver, compiled_map, ext_dict = _resolve_compiled_maps(
+        ig_sources, kwargs.get("_compiled_extensions"), fhir_version=fhir_version
+    )
+    bundle = get_version_bundle(ver)
+    model_cls = bundle.resource_models.get(rtype)
     if model_cls is None:
-        return [f"Unknown FHIR R4 resourceType: '{rtype}'"]
+        return [f"Unknown FHIR {ver.upper()} resourceType: '{rtype}'"]
 
     tx_raw = kwargs.get("tx", "local")
     strict_extensible = bool(kwargs.get("strict_extensible", False))
@@ -558,9 +652,9 @@ def validate_resource(
     tx_options = (
         tx_raw
         if isinstance(tx_raw, TxOptions)
-        else parse_tx_options(tx_raw, strict_extensible=strict_extensible)
+        else parse_tx_options(tx_raw, strict_extensible=strict_extensible, fhir_version=ver)
     )
-    bundle_index = _resolve_bundle_index(resource, rtype, kwargs)
+    bundle_index = _resolve_bundle_index(resource, rtype, kwargs, bundle.resource_models)
 
     issues = _validate_structure(resource, model_cls)
     issues.extend(
@@ -569,53 +663,27 @@ def validate_resource(
             rtype,
             warnings_out=_warnings_out,
             bundle_index=bundle_index,
+            fhir_version=ver,
         )
     )
 
-    declared_profiles = _extract_declared_profiles(resource)
-
-    compiled_map, ext_dict = _resolve_compiled_maps(ig_sources, kwargs.get("_compiled_extensions"))
-    profiles_dict = compiled_map if compiled_map is not None else COMPILED_PROFILES
-    effective_profiles = list(dict.fromkeys([*declared_profiles, *(profile_urls or ())]))
+    profiles_dict = compiled_map if compiled_map is not None else get_compiled_profiles(ver)
+    effective_profiles = list(
+        dict.fromkeys([*_extract_declared_profiles(resource), *(profile_urls or ())])
+    )
     profile_bound_paths = _collect_profile_binding_paths(effective_profiles, profiles_dict)
 
-    if tx_options.mode != "off":
-        standalone_res, has_extensions = scan_and_validate_standalone_codings(
-            resource, tx_options, complete_systems=COMPLETE_CODE_SYSTEMS
-        )
-        if has_extensions:
-            issues.extend(
-                validate_extensions(
-                    resource,
-                    model_cls,
-                    rtype,
-                    compiled_extensions=ext_dict,
-                    tx=tx_options,
-                    _warnings_out=_warnings_out,
-                    _skip_precheck=True,
-                )
-            )
-        _validate_bindings_and_append_standalone(
-            resource,
-            rtype,
-            tx_options,
-            issues,
-            standalone_res=standalone_res,
-            warnings=_warnings_out,
-            skip_paths=profile_bound_paths,
-            model_cls=model_cls,
-        )
-    else:
-        issues.extend(
-            validate_extensions(
-                resource,
-                model_cls,
-                rtype,
-                compiled_extensions=ext_dict,
-                tx=tx_options,
-                _warnings_out=_warnings_out,
-            )
-        )
+    _validate_terminology_and_extensions(
+        resource,
+        model_cls,
+        rtype,
+        issues,
+        tx_options=tx_options,
+        bundle=bundle,
+        ext_dict=ext_dict,
+        warnings_out=_warnings_out,
+        profile_bound_paths=profile_bound_paths,
+    )
 
     _check_best_practice_warnings(
         resource,
@@ -625,6 +693,7 @@ def validate_resource(
             issues=[],
             warnings=_warnings_out,
             skip_paths=profile_bound_paths,
+            bundle=bundle,
         ),
         best_practice=best_practice,
     )
@@ -639,6 +708,8 @@ def validate_resource(
                 compiled_map=compiled_map,
                 unknown_profile=unknown_profile,
                 tx=tx_options,
+                complete_systems=bundle.frozen_complete_code_systems,
+                resource_models=bundle.resource_models,
                 _warnings_out=_warnings_out,
                 bundle_index=bundle_index,
                 best_practice=best_practice,
@@ -647,7 +718,13 @@ def validate_resource(
         )
 
     issues.extend(
-        _validate_specialized_semantics(resource, rtype, tx_options, bundle_index, kwargs)
+        _validate_specialized_semantics(
+            resource,
+            rtype,
+            tx_options,
+            bundle_index,
+            {**kwargs, "_value_set_specs": bundle.value_set_specs},
+        )
     )
 
     issues.extend(
@@ -664,6 +741,7 @@ def validate_resource(
             best_practice=best_practice,
             enforce_must_support=enforce_must_support,
             unknown_profile=unknown_profile,
+            fhir_version=ver,
         )
     )
     return issues

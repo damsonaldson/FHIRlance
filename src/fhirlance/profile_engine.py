@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 from fhirlance.base import check_value_bounds
 from fhirlance.fhirpath import (
@@ -96,6 +99,7 @@ class SliceMatcher:
 _FHIR_PRIMITIVE_LOWER: dict[str, str] = {
     "Boolean": "boolean",
     "Integer": "integer",
+    "Integer64": "integer64",
     "String": "string",
     "Decimal": "decimal",
     "Uri": "uri",
@@ -132,6 +136,7 @@ _STR_FHIR_TYPES: frozenset[str] = frozenset(
         "markdown",
         "uuid",
         "xhtml",
+        "integer64",
     }
 )
 _INT_FHIR_TYPES: frozenset[str] = frozenset({"integer", "decimal", "unsignedInt", "positiveInt"})
@@ -342,13 +347,16 @@ def _check_child_present(parent_val: Any, child_seg: str, *, allow_empty: bool =
     return child_seg in parent_val and is_present(parent_val[child_seg])
 
 
-def _extract_ref_resource_type(ref_str: str) -> str | None:
+def _extract_ref_resource_type(
+    ref_str: str,
+    resource_models: Mapping[str, Any] = RESOURCE_MODELS,
+) -> str | None:
     """Extract target resourceType from relative/absolute FHIR Reference strings."""
     if not ref_str or ref_str.startswith(("#", "urn:")):
         return None
     parts = ref_str.split("/")
     for segment in parts[:-1]:
-        if segment in RESOURCE_MODELS:
+        if segment in resource_models:
             return segment
     return None
 
@@ -356,7 +364,10 @@ def _extract_ref_resource_type(ref_str: str) -> str | None:
 _MIN_REF_PATH_PARTS = 2
 
 
-def extract_relative_ref(url: str) -> str | None:
+def extract_relative_ref(
+    url: str,
+    resource_models: Mapping[str, Any] = RESOURCE_MODELS,
+) -> str | None:
     """Extract 'ResourceType/id' from an http(s)://.../{ResourceType}/{id} URL."""
     if not url.startswith(("http://", "https://")):
         return None
@@ -364,7 +375,7 @@ def extract_relative_ref(url: str) -> str | None:
     if len(parts) < _MIN_REF_PATH_PARTS:
         return None
     rtype, rid = parts[-2], parts[-1]
-    if rtype in RESOURCE_MODELS and rid:
+    if rtype in resource_models and rid:
         return f"{rtype}/{rid}"
     return None
 
@@ -373,6 +384,7 @@ def _compile_binding_specs(
     base_type: str | None,
     raw_binding_specs: dict[str, Any],
     raw_bindings: dict[str, Any],
+    value_set_specs: Mapping[str, Any] = VALUE_SET_SPECS,
 ) -> tuple[CompiledBindingRule, ...]:
     rules: list[CompiledBindingRule] = []
     seen: set[str] = set()
@@ -389,7 +401,7 @@ def _compile_binding_specs(
         seen.add(full_path)
         seen.add(rel_path)
         vs_url = b_info.get("value_set", "")
-        raw_vs = b_info.get("vs_spec") or _lookup_value_set(vs_url, VALUE_SET_SPECS)
+        raw_vs = b_info.get("vs_spec") or _lookup_value_set(vs_url, value_set_specs)
         vs_spec = _normalize_vs_spec(raw_vs)
         rules.append(
             CompiledBindingRule(
@@ -526,6 +538,7 @@ def compile_constraints(
 def _compile_preferred_bindings(
     base_type: str | None,
     raw_preferred: dict[str, Any],
+    value_set_specs: Mapping[str, Any] = VALUE_SET_SPECS,
 ) -> tuple[CompiledBindingRule, ...]:
     if not raw_preferred:
         return ()
@@ -539,7 +552,7 @@ def _compile_preferred_bindings(
             }
         else:
             raw_specs[rel_path] = {"strength": "preferred", "value_set": str(raw_val)}
-    return _compile_binding_specs(base_type, raw_specs, {})
+    return _compile_binding_specs(base_type, raw_specs, {}, value_set_specs=value_set_specs)
 
 
 def _compile_value_bounds(
@@ -557,7 +570,10 @@ def _compile_value_bounds(
     )
 
 
-def _compile_single_profile(spec: dict[str, Any]) -> CompiledProfile:
+def _compile_single_profile(
+    spec: dict[str, Any],
+    value_set_specs: Mapping[str, Any] = VALUE_SET_SPECS,
+) -> CompiledProfile:
     base_type = spec.get("base_type")
     return CompiledProfile(
         base_type=base_type,
@@ -610,6 +626,7 @@ def _compile_single_profile(spec: dict[str, Any]) -> CompiledProfile:
             base_type,
             spec.get("binding_specs", {}),
             spec.get("bindings", {}),
+            value_set_specs=value_set_specs,
         ),
         slice_groups=tuple(
             _compile_slice_group(sg, is_sub_group=False) for sg in spec.get("slice_groups", ())
@@ -624,7 +641,9 @@ def _compile_single_profile(spec: dict[str, Any]) -> CompiledProfile:
         ),
         constraints=compile_constraints(spec.get("constraints", ())),
         preferred_bindings=_compile_preferred_bindings(
-            base_type, spec.get("preferred_bindings", {})
+            base_type,
+            spec.get("preferred_bindings", {}),
+            value_set_specs=value_set_specs,
         ),
         max_length=tuple(
             MaxLengthRule(p, tuple(p.split(".")[1:]), ml)
@@ -644,9 +663,13 @@ def _compile_single_profile(spec: dict[str, Any]) -> CompiledProfile:
     )
 
 
-def compile_profiles(raw: dict[str, dict[str, Any]]) -> dict[str, CompiledProfile]:
+def compile_profiles(
+    raw: Mapping[str, dict[str, Any]],
+    *,
+    value_set_specs: Mapping[str, Any] = VALUE_SET_SPECS,
+) -> dict[str, CompiledProfile]:
     """Pre-compile raw StructureDefinition constraint dicts once at module load."""
-    return {url: _compile_single_profile(spec) for url, spec in raw.items()}
+    return {url: _compile_single_profile(spec, value_set_specs) for url, spec in raw.items()}
 
 
 COMPILED_PROFILES = compile_profiles(PROFILE_CONSTRAINTS)
@@ -806,12 +829,15 @@ def _check_type_narrowing(
 
 
 def _check_single_ref_type(
-    ref_obj: dict[str, Any], prof_url: str, rule: AllowedValuesRule
+    ref_obj: dict[str, Any],
+    prof_url: str,
+    rule: AllowedValuesRule,
+    resource_models: Mapping[str, Any] = RESOURCE_MODELS,
 ) -> list[str]:
     issues: list[str] = []
     raw_ref = ref_obj.get("reference")
     if isinstance(raw_ref, str):
-        ref_rt = _extract_ref_resource_type(raw_ref)
+        ref_rt = _extract_ref_resource_type(raw_ref, resource_models)
         if ref_rt is not None and ref_rt not in rule.allowed:
             issues.append(
                 f"Profile[{prof_url}]: '{rule.path}' reference target "
@@ -829,13 +855,16 @@ def _check_single_ref_type(
 
 
 def _check_target_types(
-    resource: dict[str, Any], prof_url: str, rules: tuple[AllowedValuesRule, ...]
+    resource: dict[str, Any],
+    prof_url: str,
+    rules: tuple[AllowedValuesRule, ...],
+    resource_models: Mapping[str, Any] = RESOURCE_MODELS,
 ) -> list[str]:
     issues: list[str] = []
     for rule in rules:
         for ref_obj in resolve_nodes(resource, rule.parts):
             if isinstance(ref_obj, dict):
-                issues.extend(_check_single_ref_type(ref_obj, prof_url, rule))
+                issues.extend(_check_single_ref_type(ref_obj, prof_url, rule, resource_models))
     return issues
 
 
@@ -845,6 +874,7 @@ def _check_bindings(
     rules: tuple[CompiledBindingRule, ...],
     tx_options: TxOptions,
     *,
+    complete_systems: Mapping[str, Any] = COMPLETE_CODE_SYSTEMS,
     _warnings_out: list[str] | None = None,
 ) -> list[str]:
     issues: list[str] = []
@@ -858,7 +888,7 @@ def _check_bindings(
                 tx_options,
                 profile_prefix=f"Profile[{prof_url}]: ",
                 vs_spec=rule.vs_spec,
-                complete_systems=COMPLETE_CODE_SYSTEMS,
+                complete_systems=complete_systems,
             )
             issues.extend(res.errors)
             if _warnings_out is not None and res.warnings:
@@ -907,6 +937,8 @@ class _SliceEvalContext:
     bundle_index: dict[str, dict[str, Any]] | None
     visited_profiles: frozenset[str]
     visited_targets: frozenset[tuple[int, str]] = frozenset()
+    complete_systems: Mapping[str, Any] = field(default_factory=lambda: COMPLETE_CODE_SYSTEMS)
+    resource_models: Mapping[str, Any] = field(default_factory=lambda: RESOURCE_MODELS)
 
 
 def _resolve_contained_reference(
@@ -925,6 +957,7 @@ def _resolve_reference(
     node: Any,
     root_resource: dict[str, Any],
     bundle_index: dict[str, dict[str, Any]] | None,
+    resource_models: Mapping[str, Any] = RESOURCE_MODELS,
 ) -> dict[str, Any] | None:
     if isinstance(node, dict) and "resourceType" in node and "reference" not in node:
         return node
@@ -938,7 +971,7 @@ def _resolve_reference(
     found = bundle_index.get(ref)
     if found is not None:
         return found
-    rel_ref = extract_relative_ref(ref)
+    rel_ref = extract_relative_ref(ref, resource_models)
     return bundle_index.get(rel_ref) if rel_ref is not None else None
 
 
@@ -964,7 +997,8 @@ def _check_single_ref_aggregation(
         )
     if (
         ctx.bundle_index is not None
-        and _resolve_reference(ref_obj, ctx.root_resource, ctx.bundle_index) is not None
+        and _resolve_reference(ref_obj, ctx.root_resource, ctx.bundle_index, ctx.resource_models)
+        is not None
     ):
         return None
     return (
@@ -1014,6 +1048,8 @@ def _target_conforms_to_profile(
         tp_key,
         compiled_profiles=ctx.compiled_profiles,
         tx=ctx.tx_options,
+        complete_systems=ctx.complete_systems,
+        resource_models=ctx.resource_models,
         bundle_index=ctx.bundle_index,
         _visited_profiles=frozenset({tp_key}),
         _visited_targets=ctx.visited_targets | {key},
@@ -1032,7 +1068,9 @@ def _check_target_profiles(
         for ref_obj in resolve_nodes(resource, rule.parts):
             if not isinstance(ref_obj, dict):
                 continue
-            target = _resolve_reference(ref_obj, ctx.root_resource, ctx.bundle_index)
+            target = _resolve_reference(
+                ref_obj, ctx.root_resource, ctx.bundle_index, ctx.resource_models
+            )
             if target is None:
                 continue
             if not any(_target_conforms_to_profile(target, tp, ctx) for tp in sorted(rule.allowed)):
@@ -1059,14 +1097,19 @@ def _infer_node_type(val: Any, inferred_type: str | None) -> str | None:
     return _PY_TO_FHIR_TYPE.get(type(val))
 
 
-def _type_matches(val: Any, inferred_type: str | None, allowed: tuple[str, ...]) -> bool:
+def _type_matches(
+    val: Any,
+    inferred_type: str | None,
+    allowed: tuple[str, ...],
+    resource_models: Mapping[str, Any] = RESOURCE_MODELS,
+) -> bool:
     if inferred_type is not None:
         return inferred_type in allowed or (inferred_type == "integer" and "decimal" in allowed)
     if isinstance(val, dict):
         rt = val.get("resourceType")
         if isinstance(rt, str):
             return rt in allowed
-        return any(t not in RESOURCE_MODELS and t not in _FHIR_PRIMITIVES for t in allowed)
+        return any(t not in resource_models and t not in _FHIR_PRIMITIVES for t in allowed)
     if isinstance(val, bool):
         return "boolean" in allowed
     if isinstance(val, int):
@@ -1097,6 +1140,8 @@ def _node_conforms_to_profile(
         prof_url,
         compiled_profiles=ctx.compiled_profiles,
         tx=ctx.tx_options,
+        complete_systems=ctx.complete_systems,
+        resource_models=ctx.resource_models,
         bundle_index=ctx.bundle_index,
         _visited_profiles=ctx.visited_profiles | {prof_url},
     )
@@ -1131,7 +1176,12 @@ def _match_value_or_pattern_disc(
         nodes = [
             res
             for n in nodes
-            if (res := _resolve_reference(n, ctx.root_resource, ctx.bundle_index)) is not None
+            if (
+                res := _resolve_reference(
+                    n, ctx.root_resource, ctx.bundle_index, ctx.resource_models
+                )
+            )
+            is not None
         ]
     for m in exact:
         prefer_fixed = (disc.kind == "value" and m.kind == "fixed") or (
@@ -1152,11 +1202,12 @@ def _eval_type_constraint(
     inferred_type: str | None,
     sub_parts: tuple[str, ...],
     allowed: tuple[str, ...],
+    resource_models: Mapping[str, Any] = RESOURCE_MODELS,
 ) -> bool:
     if not sub_parts:
-        return _type_matches(item, inferred_type, allowed)
+        return _type_matches(item, inferred_type, allowed, resource_models)
     typed_nodes = resolve_typed_nodes(item, sub_parts)
-    return any(_type_matches(v, inf, allowed) for v, inf in typed_nodes)
+    return any(_type_matches(v, inf, allowed, resource_models) for v, inf in typed_nodes)
 
 
 def _eval_profile_constraint(
@@ -1172,7 +1223,12 @@ def _eval_profile_constraint(
         targets = [
             res
             for n in raw_nodes
-            if (res := _resolve_reference(n, ctx.root_resource, ctx.bundle_index)) is not None
+            if (
+                res := _resolve_reference(
+                    n, ctx.root_resource, ctx.bundle_index, ctx.resource_models
+                )
+            )
+            is not None
         ]
     else:
         targets = [n for n in raw_nodes if isinstance(n, dict)]
@@ -1199,12 +1255,19 @@ def _match_type_disc(
     if not allowed:
         return False
     if not disc.resolve_target:
-        return _eval_type_constraint(item, inferred_type, disc.sub_parts, allowed)
+        return _eval_type_constraint(
+            item, inferred_type, disc.sub_parts, allowed, ctx.resource_models
+        )
     typed_nodes = (
         [(item, inferred_type)] if not disc.sub_parts else resolve_typed_nodes(item, disc.sub_parts)
     )
-    resolved = [_resolve_reference(v, ctx.root_resource, ctx.bundle_index) for v, _ in typed_nodes]
-    return any(_type_matches(r, None, allowed) for r in resolved if r is not None)
+    resolved = [
+        _resolve_reference(v, ctx.root_resource, ctx.bundle_index, ctx.resource_models)
+        for v, _ in typed_nodes
+    ]
+    return any(
+        _type_matches(r, None, allowed, ctx.resource_models) for r in resolved if r is not None
+    )
 
 
 def _match_profile_disc(
@@ -1482,6 +1545,9 @@ def validate_single_profile(
         (id(resource), prof_url)
     }
 
+    complete_systems: Mapping[str, Any] = kwargs.get("complete_systems") or COMPLETE_CODE_SYSTEMS
+    resource_models: Mapping[str, Any] = kwargs.get("resource_models") or RESOURCE_MODELS
+
     ctx = _SliceEvalContext(
         root_resource=resource,
         compiled_profiles=effective_profiles,
@@ -1489,6 +1555,8 @@ def validate_single_profile(
         bundle_index=bundle_index,
         visited_profiles=visited_profiles,
         visited_targets=visited_targets,
+        complete_systems=complete_systems,
+        resource_models=resource_models,
     )
     slice_issues = (
         _check_slice_groups(resource, prof_url, spec.slice_groups, ctx)
@@ -1502,6 +1570,7 @@ def validate_single_profile(
             prof_url,
             spec.preferred_bindings,
             tx_options,
+            complete_systems=complete_systems,
             _warnings_out=_warnings_out,
         )
 
@@ -1512,7 +1581,7 @@ def validate_single_profile(
         *_check_fixed(resource, prof_url, spec.fixed),
         *_check_pattern(resource, prof_url, spec.pattern),
         *_check_type_narrowing(resource, prof_url, spec.type_narrowing),
-        *_check_target_types(resource, prof_url, spec.target_types),
+        *_check_target_types(resource, prof_url, spec.target_types, resource_models),
         *_check_target_aggregations(resource, prof_url, spec.target_aggregations, ctx),
         *_check_target_profiles(resource, prof_url, spec.target_profiles, ctx),
         *_check_bindings(
@@ -1520,6 +1589,7 @@ def validate_single_profile(
             prof_url,
             spec.binding_specs,
             tx_options,
+            complete_systems=complete_systems,
             _warnings_out=_warnings_out,
         ),
         *check_constraints(
