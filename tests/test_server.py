@@ -1010,7 +1010,15 @@ def test_live_uvicorn_tcp_end_to_end() -> None:
             assert st == 200
             assert _assert_valid_operation_outcome(body)["issue"][0]["severity"] == "information"
 
-            st, body = _http_call(conn, "POST", "/$validate", b"{" + b"a" * 5000 + b"}")
+            # Declare an oversized Content-Length without trailing body bytes so Windows Winsock
+            # does not emit RST (WinError 10054) when uvicorn closes the socket on early 413.
+            st, body = _http_call(
+                conn,
+                "POST",
+                "/$validate",
+                b"",
+                headers={"Content-Length": "5002"},
+            )
             assert st == 413
             _assert_valid_operation_outcome(body)
 
