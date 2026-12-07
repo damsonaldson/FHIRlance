@@ -6,6 +6,7 @@ import json
 import re
 import tarfile
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,11 +19,28 @@ from fhirlance.extensions import (
     CompiledExtension,
     compile_extensions,
 )
-from fhirlance.pkg_manager import find_package_dir, resolve_transitive_packages
+from fhirlance.pkg_manager import (
+    find_package_dir,
+    read_package_fhir_versions,
+    resolve_transitive_packages,
+)
 from fhirlance.profile_engine import COMPILED_PROFILES, CompiledProfile, compile_profiles
-from fhirlance.profiles import COMPLETE_CODE_SYSTEMS, PROFILE_CONSTRAINTS, VALUE_SET_SPECS
+from fhirlance.profiles import PROFILE_CONSTRAINTS
 from fhirlance.resources import RESOURCE_MODELS
 from fhirlance.slicing_spec import extract_slice_groups, merge_slice_groups
+from fhirlance.versions import (
+    DEFAULT_FHIR_VERSION,
+    FhirVersion,
+    FhirVersionBundle,
+    get_base_compiled_extensions,
+    get_base_compiled_profiles,
+    get_compiled_extensions,
+    get_compiled_profiles,
+    get_version_bundle,
+    normalize_fhir_version,
+    reset_compiled_version_caches,
+    try_normalize_fhir_version,
+)
 from fhirlance.vs_expansion import (
     CodeSystemHierarchy,
     expand_value_set_codes,
@@ -30,10 +48,11 @@ from fhirlance.vs_expansion import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
 __all__ = [
     "clear_ig_cache",
+    "detect_ig_fhir_version",
     "load_compiled_ig_bundle",
     "load_compiled_ig_extensions",
     "load_compiled_ig_profiles",
@@ -41,6 +60,7 @@ __all__ = [
     "load_raw_ig_extensions",
     "load_raw_ig_profiles",
     "register_ig",
+    "resolve_effective_fhir_version",
 ]
 
 _CHOICE_SUFFIX = "[x]"
@@ -49,11 +69,6 @@ _MAX_FHIR_STRING_LENGTH = 1_048_576
 _MAX_SNAPSHOT_TYPE_NARROWING = 4
 _MAX_TAR_MEMBER_BYTES = 25 * 1024 * 1024  # 25 MB
 _MAX_TAR_MEMBERS = 5000
-
-# Pre-sorted resource model names by descending length for longest-match-first resolution
-_SORTED_RESOURCE_MODELS: tuple[str, ...] = tuple(
-    sorted(RESOURCE_MODELS.keys(), key=len, reverse=True)
-)
 
 _VsData = tuple[dict[str, list[str]], dict[str, dict[str, Any]]] | dict[str, list[str]]
 
@@ -92,6 +107,7 @@ class _ProfileAccumulator:
     binding_specs: dict[str, dict[str, Any]] = field(default_factory=dict)
     preferred_bindings: dict[str, str | dict[str, Any]] = field(default_factory=dict)
     slices: dict[str, dict[str, Any]] = field(default_factory=dict)
+    bundle: FhirVersionBundle = field(default_factory=lambda: get_version_bundle("r4"))
 
 
 def _collect_concepts(concepts: Sequence[Any], out: list[str]) -> None:
@@ -118,16 +134,7 @@ def _collect_expansion_codes(contains: Sequence[Any], out: list[str]) -> None:
             _collect_expansion_codes(sub_contains, out)
 
 
-_BUILTIN_CS_HIERARCHIES: dict[str, CodeSystemHierarchy] = {
-    url: CodeSystemHierarchy(
-        codes=frozenset(codes),
-        descendants={},
-        children={},
-        ancestors={},
-        property_values={},
-    )
-    for url, codes in COMPLETE_CODE_SYSTEMS.items()
-}
+_BUILTIN_CS_HIERARCHIES_BY_VERSION: dict[FhirVersion, dict[str, CodeSystemHierarchy]] = {}
 
 
 def _extract_code_systems(cs_list: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -149,10 +156,32 @@ def _extract_code_systems(cs_list: list[dict[str, Any]]) -> dict[str, list[str]]
     return code_systems
 
 
+def _builtin_cs_hierarchies(version: FhirVersion) -> dict[str, CodeSystemHierarchy]:
+    with _CACHE_LOCK:
+        cached = _BUILTIN_CS_HIERARCHIES_BY_VERSION.get(version)
+        if cached is not None:
+            return cached
+    bundle = get_version_bundle(version)
+    built = {
+        url: CodeSystemHierarchy(
+            codes=codes,
+            descendants={},
+            children={},
+            ancestors={},
+            property_values={},
+        )
+        for url, codes in bundle.frozen_complete_code_systems.items()
+    }
+    with _CACHE_LOCK:
+        return _BUILTIN_CS_HIERARCHIES_BY_VERSION.setdefault(version, built)
+
+
 def _build_hierarchies_from_codes(
     code_systems: Mapping[str, Sequence[str]],
+    *,
+    fhir_version: FhirVersion = "r4",
 ) -> dict[str, CodeSystemHierarchy]:
-    hierarchies = dict(_BUILTIN_CS_HIERARCHIES)
+    hierarchies = dict(_builtin_cs_hierarchies(fhir_version))
     for url, codes in code_systems.items():
         if url not in hierarchies:
             hierarchies[url] = CodeSystemHierarchy(
@@ -307,26 +336,34 @@ def _extract_fixed_or_pattern(el: dict[str, Any] | None) -> tuple[Any | None, An
     return fixed, pattern
 
 
-def _resolve_target_profile(tp: str, sd_type_by_url: dict[str, str]) -> str:
+def _resolve_target_profile(
+    tp: str,
+    sd_type_by_url: dict[str, str],
+    bundle: FhirVersionBundle | None = None,
+) -> str:
     url = tp.split("|", maxsplit=1)[0]
     if url in sd_type_by_url:
         return sd_type_by_url[url]
-    if url in PROFILE_CONSTRAINTS and PROFILE_CONSTRAINTS[url].get("base_type"):
-        return str(PROFILE_CONSTRAINTS[url]["base_type"])
+    effective_bundle = bundle if bundle is not None else get_version_bundle("r4")
+    prof_constraints = effective_bundle.profile_constraints
+    res_models = effective_bundle.resource_models
+    sorted_models = effective_bundle.sorted_resource_names
+    if url in prof_constraints and prof_constraints[url].get("base_type"):
+        return str(prof_constraints[url]["base_type"])
 
     slug = url.rstrip("/").rsplit("/", 1)[-1]
-    if slug in RESOURCE_MODELS:
+    if slug in res_models:
         return slug
 
     # Match case-insensitively or as a token in the slug (longest match first)
     slug_tokens = [tok.lower() for tok in re.split(r"[-_.]", slug) if tok]
     slug_lower = slug.lower()
-    for rtype in _SORTED_RESOURCE_MODELS:
+    for rtype in sorted_models:
         rt_lower = rtype.lower()
         if rt_lower == slug_lower or rt_lower in slug_tokens:
             return rtype
 
-    for rtype in _SORTED_RESOURCE_MODELS:
+    for rtype in sorted_models:
         if rtype.lower() in slug_lower:
             return rtype
 
@@ -374,7 +411,11 @@ def _record_reference_type(
 ) -> None:
     targets = type_entry.get("targetProfile") or []
     allowed = sorted(
-        {resolved for tp in targets if (resolved := _resolve_target_profile(tp, sd_type_by_url))}
+        {
+            resolved
+            for tp in targets
+            if (resolved := _resolve_target_profile(tp, sd_type_by_url, acc.bundle))
+        }
     )
     if allowed:
         acc.target_types[path] = allowed
@@ -456,11 +497,12 @@ def _record_element_binding(
         return
     vs_url = raw_vs.split("|", maxsplit=1)[0]
     rel_path = path.split(".", 1)[1] if "." in path else path
+    builtin_vs = acc.bundle.value_set_specs
     spec_entry = (
         vs_specs.get(raw_vs)
         or vs_specs.get(vs_url)
-        or VALUE_SET_SPECS.get(raw_vs)
-        or VALUE_SET_SPECS.get(vs_url)
+        or builtin_vs.get(raw_vs)
+        or builtin_vs.get(vs_url)
     )
     if strength in ("required", "extensible"):
         acc.binding_specs[rel_path] = {
@@ -579,6 +621,7 @@ def _get_base_elements(
     raw_base_def: str | None,
     base_type: str | None,
     all_sds: dict[str, dict[str, Any]],
+    bundle: FhirVersionBundle | None = None,
 ) -> dict[str, dict[str, Any]]:
     base_def = raw_base_def.split("|", 1)[0] if isinstance(raw_base_def, str) else None
     if base_def and base_def in all_sds:
@@ -588,9 +631,10 @@ def _get_base_elements(
             for el in (snapshot.get("element") or [])
             if isinstance(el, dict) and "path" in el
         }
+    res_models = bundle.resource_models if bundle is not None else RESOURCE_MODELS
     base_map: dict[str, dict[str, Any]] = {}
-    if base_type and base_type in RESOURCE_MODELS:
-        model = RESOURCE_MODELS[base_type]
+    if base_type and base_type in res_models:
+        model = res_models[base_type]
         for field_name, field_info in model.model_fields.items():
             if field_name.startswith("_"):
                 continue
@@ -652,8 +696,11 @@ def _extract_profile_spec(
     sd_type_by_url: dict[str, str],
     vs_data: _VsData,
     all_sds: dict[str, dict[str, Any]],
+    *,
+    bundle: FhirVersionBundle | None = None,
 ) -> dict[str, Any]:
-    acc = _ProfileAccumulator()
+    effective_bundle = bundle if bundle is not None else get_version_bundle("r4")
+    acc = _ProfileAccumulator(bundle=effective_bundle)
     diff = sd.get("differential") or {}
     diff_elements = diff.get("element") or []
     if diff_elements:
@@ -661,7 +708,9 @@ def _extract_profile_spec(
             if isinstance(el, dict):
                 _record_differential_element(el, sd_type_by_url, vs_data, acc)
     else:
-        base_elements = _get_base_elements(sd.get("baseDefinition"), sd.get("type"), all_sds)
+        base_elements = _get_base_elements(
+            sd.get("baseDefinition"), sd.get("type"), all_sds, effective_bundle
+        )
         snap = sd.get("snapshot") or {}
         for el in snap.get("element") or []:
             if isinstance(el, dict):
@@ -830,6 +879,8 @@ def _resolve_profile(
     profiles: dict[str, dict[str, Any]],
     resolved: dict[str, dict[str, Any]],
     seen: set[str],
+    *,
+    builtin_profiles: Mapping[str, dict[str, Any]] = PROFILE_CONSTRAINTS,
 ) -> dict[str, Any] | None:
     if url in resolved:
         return resolved[url]
@@ -838,8 +889,8 @@ def _resolve_profile(
     spec = profiles.get(url)
     if spec is None:
         clean_url = url.split("|", 1)[0]
-        if clean_url in PROFILE_CONSTRAINTS:
-            return PROFILE_CONSTRAINTS[clean_url]
+        if clean_url in builtin_profiles:
+            return builtin_profiles[clean_url]
         return None
 
     seen.add(url)
@@ -848,19 +899,29 @@ def _resolve_profile(
     parent: dict[str, Any] | None = None
     if parent_url:
         if parent_url in profiles:
-            parent = _resolve_profile(parent_url, profiles, resolved, seen)
-        elif parent_url in PROFILE_CONSTRAINTS:
-            parent = PROFILE_CONSTRAINTS[parent_url]
+            parent = _resolve_profile(
+                parent_url,
+                profiles,
+                resolved,
+                seen,
+                builtin_profiles=builtin_profiles,
+            )
+        elif parent_url in builtin_profiles:
+            parent = builtin_profiles[parent_url]
 
     merged = _merge_profile_with_parent(spec, parent)
     resolved[url] = merged
     return merged
 
 
-def _resolve_all_profiles(profiles: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _resolve_all_profiles(
+    profiles: dict[str, dict[str, Any]],
+    *,
+    builtin_profiles: Mapping[str, dict[str, Any]] = PROFILE_CONSTRAINTS,
+) -> dict[str, dict[str, Any]]:
     resolved: dict[str, dict[str, Any]] = {}
     for url in profiles:
-        _resolve_profile(url, profiles, resolved, set())
+        _resolve_profile(url, profiles, resolved, set(), builtin_profiles=builtin_profiles)
     return resolved
 
 
@@ -1003,10 +1064,123 @@ def _resolve_sources_with_deps(sources: str | Path | Sequence[str | Path]) -> li
     return resolve_transitive_packages(direct)
 
 
-def load_raw_ig_profiles(sources: str | Path | Sequence[str | Path]) -> dict[str, dict[str, Any]]:
+def _extract_json_fhir_versions(path: Path) -> list[str]:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    if isinstance(parsed.get("fhirVersion"), str):
+        return [parsed["fhirVersion"]]
+    if parsed.get("resourceType") == "Bundle":
+        versions: list[str] = []
+        for entry in parsed.get("entry") or ():
+            res = entry.get("resource") if isinstance(entry, dict) else None
+            if isinstance(res, dict) and isinstance(res.get("fhirVersion"), str):
+                versions.append(res["fhirVersion"])
+        return versions
+    return []
+
+
+def _collect_source_fhir_versions(
+    path: Path,
+    *,
+    fp: tuple[str, int, int] | None = None,
+) -> set[FhirVersion]:
+    """Read declared FHIR versions from a package dir, .tgz, or JSON (fingerprint-cached)."""
+    effective_fp = fp if fp is not None else _fingerprint_source(path)
+    with _CACHE_LOCK:
+        cached = _SOURCE_VERSIONS_CACHE.get(effective_fp)
+    if cached is not None:
+        detected_cached, raw_cached = cached
+        if raw_cached and not detected_cached:
+            raise ValueError(
+                f"Unsupported FHIR version(s) {list(raw_cached)!r} declared by IG source '{path}'"
+            )
+        return set(detected_cached)
+
+    raw_versions = read_package_fhir_versions(path)
+    if not raw_versions and path.is_file() and path.suffix.lower() == ".json":
+        raw_versions = _extract_json_fhir_versions(path)
+
+    detected: set[FhirVersion] = set()
+    for raw in raw_versions:
+        norm = try_normalize_fhir_version(raw)
+        if norm is not None:
+            detected.add(norm)
+
+    with _CACHE_LOCK:
+        _SOURCE_VERSIONS_CACHE[effective_fp] = (frozenset(detected), tuple(raw_versions))
+    if raw_versions and not detected:
+        raise ValueError(
+            f"Unsupported FHIR version(s) {raw_versions!r} declared by IG source '{path}'"
+        )
+    return detected
+
+
+def _pick_preferred_version(versions: set[FhirVersion]) -> FhirVersion:
+    for candidate in ("r4", "r4b", "r5"):
+        if candidate in versions:
+            return candidate
+    return DEFAULT_FHIR_VERSION
+
+
+def detect_ig_fhir_version(
+    sources: str | Path | Sequence[str | Path],
+) -> FhirVersion | None:
+    """Auto-detect the common FHIR version from IG package.json manifests (or SD JSON)."""
+    direct_paths = [_resolve_source_path(s) for s in _normalize_sources(sources)]
+    declared_sets = [vers for path in direct_paths if (vers := _collect_source_fhir_versions(path))]
+    if not declared_sets:
+        return None
+    common = set.intersection(*declared_sets)
+    if not common:
+        details = ", ".join(str(sorted(s)) for s in declared_sets)
+        raise ValueError(f"Conflicting FHIR versions declared across IG sources: {details}")
+    return _pick_preferred_version(common)
+
+
+def resolve_effective_fhir_version(
+    fhir_version: str | None,
+    ig_sources: str | Path | Sequence[str | Path] | Mapping[str, Any] | None = None,
+) -> FhirVersion:
+    """Resolve the effective FHIR version, validating explicit choice against IG manifests."""
+    ig_paths = (
+        ig_sources
+        if ig_sources is not None and not isinstance(ig_sources, Mapping) and ig_sources
+        else None
+    )
+    if fhir_version is not None:
+        explicit = normalize_fhir_version(fhir_version)
+        if ig_paths is not None:
+            for src in _normalize_sources(ig_paths):
+                path = _resolve_source_path(src)
+                declared = _collect_source_fhir_versions(path)
+                if declared and explicit not in declared:
+                    raise ValueError(
+                        f"FHIR version mismatch: requested {explicit!r} is incompatible "
+                        f"with IG source '{src}' (declares {sorted(declared)})"
+                    )
+        return explicit
+
+    if ig_paths is not None:
+        detected = detect_ig_fhir_version(ig_paths)
+        if detected is not None:
+            return detected
+    return DEFAULT_FHIR_VERSION
+
+
+def load_raw_ig_profiles(
+    sources: str | Path | Sequence[str | Path],
+    *,
+    fhir_version: str | None = None,
+) -> dict[str, dict[str, Any]]:
     """Load StructureDefinition profiles from IG sources and resolve inheritance."""
+    ver = resolve_effective_fhir_version(fhir_version, sources)
+    bundle = get_version_bundle(ver)
     resolved_paths = _resolve_sources_with_deps(sources)
-    value_sets, vs_specs, all_sds, sd_type_by_url = _load_ig_sds(resolved_paths)
+    value_sets, vs_specs, all_sds, sd_type_by_url = _load_ig_sds(resolved_paths, fhir_version=ver)
     raw_profiles: dict[str, dict[str, Any]] = {}
     for url, sd in all_sds.items():
         if (
@@ -1015,10 +1189,10 @@ def load_raw_ig_profiles(sources: str | Path | Sequence[str | Path]) -> dict[str
         ):
             continue
         raw_profiles[url] = _extract_profile_spec(
-            sd, sd_type_by_url, (value_sets, vs_specs), all_sds
+            sd, sd_type_by_url, (value_sets, vs_specs), all_sds, bundle=bundle
         )
 
-    return _resolve_all_profiles(raw_profiles)
+    return _resolve_all_profiles(raw_profiles, builtin_profiles=bundle.profile_constraints)
 
 
 def _fingerprint_source(path: Path) -> tuple[str, int, int]:
@@ -1044,11 +1218,13 @@ def _fingerprint_source(path: Path) -> tuple[str, int, int]:
     return (str(path), 0, 0)
 
 
-_BASE_COMPILED_PROFILES: dict[str, CompiledProfile] = dict(COMPILED_PROFILES)
-_BASE_COMPILED_EXTENSIONS: dict[str, CompiledExtension] = dict(COMPILED_EXTENSIONS)
-_COMPILED_CACHE: dict[tuple[tuple[str, int, int], ...], dict[str, CompiledProfile]] = {}
-_COMPILED_EXT_CACHE: dict[tuple[tuple[str, int, int], ...], dict[str, CompiledExtension]] = {}
+_CacheKey = tuple[FhirVersion, tuple[tuple[str, int, int], ...]]
+_COMPILED_CACHE: dict[_CacheKey, dict[str, CompiledProfile]] = {}
+_COMPILED_EXT_CACHE: dict[_CacheKey, dict[str, CompiledExtension]] = {}
 _CONCEPT_MAP_CACHE: dict[tuple[tuple[str, int, int], ...], ConceptMapRegistry] = {}
+_SOURCE_VERSIONS_CACHE: dict[
+    tuple[str, int, int], tuple[frozenset[FhirVersion], tuple[str, ...]]
+] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -1061,6 +1237,8 @@ def _load_ig_resources(paths: Sequence[Path]) -> _IGResources:
 
 def _load_ig_sds(
     paths: Sequence[Path],
+    *,
+    fhir_version: FhirVersion = "r4",
 ) -> tuple[
     dict[str, list[str]],
     dict[str, dict[str, Any]],
@@ -1070,7 +1248,7 @@ def _load_ig_sds(
     container = _load_ig_resources(paths)
 
     code_systems = _extract_code_systems(container.code_systems)
-    hierarchies = _build_hierarchies_from_codes(code_systems)
+    hierarchies = _build_hierarchies_from_codes(code_systems, fhir_version=fhir_version)
     hierarchies.update(merge_code_system_supplements(container.code_systems))
     vs_specs: dict[str, dict[str, Any]] = {}
     value_sets = _extract_value_sets(
@@ -1092,21 +1270,33 @@ def _load_ig_sds(
     return value_sets, vs_specs, all_sds, sd_type_by_url
 
 
-def load_raw_ig_extensions(sources: Sequence[str | Path]) -> dict[str, dict[str, Any]]:
+def load_raw_ig_extensions(
+    sources: Sequence[str | Path],
+    *,
+    fhir_version: str | None = None,
+) -> dict[str, dict[str, Any]]:
     """Load Extension StructureDefinitions from IG sources and resolve inheritance."""
+    ver = resolve_effective_fhir_version(fhir_version, sources)
+    bundle = get_version_bundle(ver)
     resolved_paths = _resolve_sources_with_deps(sources)
-    value_sets, vs_specs, all_sds, sd_type_by_url = _load_ig_sds(resolved_paths)
+    value_sets, vs_specs, all_sds, sd_type_by_url = _load_ig_sds(resolved_paths, fhir_version=ver)
     raw_exts: dict[str, dict[str, Any]] = {}
     for url, sd in all_sds.items():
         if sd.get("type") == "Extension" and sd.get("derivation") == "constraint":
             raw_exts[url] = extract_extension_spec(sd, sd_type_by_url, value_sets, vs_specs)
-    return resolve_all_extensions(raw_exts, _RAW_BUILTIN_EXTENSIONS)
+    builtin_exts = _RAW_BUILTIN_EXTENSIONS if ver == "r4" else bundle.extension_constraints
+    return resolve_all_extensions(raw_exts, dict(builtin_exts))
 
 
 def _extract_profiles_and_extensions(
     resolved_paths: Sequence[Path],
+    *,
+    fhir_version: FhirVersion = "r4",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    value_sets, vs_specs, all_sds, sd_type_by_url = _load_ig_sds(resolved_paths)
+    bundle = get_version_bundle(fhir_version)
+    value_sets, vs_specs, all_sds, sd_type_by_url = _load_ig_sds(
+        resolved_paths, fhir_version=fhir_version
+    )
     raw_profiles: dict[str, dict[str, Any]] = {}
     raw_exts: dict[str, dict[str, Any]] = {}
     for url, sd in all_sds.items():
@@ -1116,53 +1306,100 @@ def _extract_profiles_and_extensions(
             raw_exts[url] = extract_extension_spec(sd, sd_type_by_url, value_sets, vs_specs)
         elif sd.get("kind") in ("resource", "complex-type"):
             raw_profiles[url] = _extract_profile_spec(
-                sd, sd_type_by_url, (value_sets, vs_specs), all_sds
+                sd, sd_type_by_url, (value_sets, vs_specs), all_sds, bundle=bundle
             )
-    return _resolve_all_profiles(raw_profiles), resolve_all_extensions(
-        raw_exts, _RAW_BUILTIN_EXTENSIONS
-    )
+    builtin_exts = _RAW_BUILTIN_EXTENSIONS if fhir_version == "r4" else bundle.extension_constraints
+    return _resolve_all_profiles(
+        raw_profiles, builtin_profiles=bundle.profile_constraints
+    ), resolve_all_extensions(raw_exts, dict(builtin_exts))
 
 
-def load_compiled_ig_bundle(
+def _resolve_version_from_paths(
+    fhir_version: str | None,
+    direct_paths: Sequence[Path],
+    fingerprints: Mapping[Path, tuple[str, int, int]],
+) -> FhirVersion:
+    if fhir_version is not None:
+        explicit = normalize_fhir_version(fhir_version)
+        for path in direct_paths:
+            declared = _collect_source_fhir_versions(path, fp=fingerprints.get(path))
+            if declared and explicit not in declared:
+                raise ValueError(
+                    f"FHIR version mismatch: requested {explicit!r} is incompatible "
+                    f"with IG source '{path}' (declares {sorted(declared)})"
+                )
+        return explicit
+
+    declared_sets = [
+        vers
+        for path in direct_paths
+        if (vers := _collect_source_fhir_versions(path, fp=fingerprints.get(path)))
+    ]
+    if not declared_sets:
+        return DEFAULT_FHIR_VERSION
+    common = set.intersection(*declared_sets)
+    if not common:
+        details = ", ".join(str(sorted(s)) for s in declared_sets)
+        raise ValueError(f"Conflicting FHIR versions declared across IG sources: {details}")
+    return _pick_preferred_version(common)
+
+
+def load_compiled_ig_bundle_with_version(
     sources: str | Path | Sequence[str | Path],
-) -> tuple[dict[str, CompiledProfile], dict[str, CompiledExtension]]:
-    """Load and compile both IG profiles and Extension StructureDefinitions in one pass."""
-    resolved_sources = _resolve_sources_with_deps(sources)
-    cache_key = tuple(_fingerprint_source(p) for p in resolved_sources)
+    *,
+    fhir_version: str | None = None,
+) -> tuple[FhirVersion, dict[str, CompiledProfile], dict[str, CompiledExtension]]:
+    """Load compiled IG profiles/extensions and return the resolved FHIR version in one pass."""
+    direct_paths = [_resolve_source_path(s) for s in _normalize_sources(sources)]
+    resolved_sources = resolve_transitive_packages(direct_paths)
+    fp_map = {p: _fingerprint_source(p) for p in resolved_sources}
+    ver = _resolve_version_from_paths(fhir_version, direct_paths, fp_map)
+    cache_key: _CacheKey = (ver, tuple(fp_map[p] for p in resolved_sources))
     with _CACHE_LOCK:
         if cache_key in _COMPILED_CACHE and cache_key in _COMPILED_EXT_CACHE:
-            return dict(_COMPILED_CACHE[cache_key]), dict(_COMPILED_EXT_CACHE[cache_key])
+            return ver, dict(_COMPILED_CACHE[cache_key]), dict(_COMPILED_EXT_CACHE[cache_key])
 
-    raw_profiles, raw_exts = _extract_profiles_and_extensions(resolved_sources)
-    merged_profiles = dict(_BASE_COMPILED_PROFILES)
-    merged_profiles.update(compile_profiles(raw_profiles))
-    merged_exts = dict(_BASE_COMPILED_EXTENSIONS)
-    merged_exts.update(compile_extensions(raw_exts))
+    bundle = get_version_bundle(ver)
+    raw_profiles, raw_exts = _extract_profiles_and_extensions(resolved_sources, fhir_version=ver)
+    merged_profiles = get_base_compiled_profiles(ver)
+    merged_profiles.update(compile_profiles(raw_profiles, value_set_specs=bundle.value_set_specs))
+    merged_exts = get_base_compiled_extensions(ver)
+    merged_exts.update(compile_extensions(raw_exts, value_set_specs=bundle.value_set_specs))
 
     with _CACHE_LOCK:
         _COMPILED_CACHE[cache_key] = merged_profiles
         _COMPILED_EXT_CACHE[cache_key] = merged_exts
-    return dict(merged_profiles), dict(merged_exts)
+    return ver, dict(merged_profiles), dict(merged_exts)
+
+
+def load_compiled_ig_bundle(
+    sources: str | Path | Sequence[str | Path],
+    *,
+    fhir_version: str | None = None,
+) -> tuple[dict[str, CompiledProfile], dict[str, CompiledExtension]]:
+    """Load and compile both IG profiles and Extension StructureDefinitions in one pass."""
+    _, profiles, exts = load_compiled_ig_bundle_with_version(sources, fhir_version=fhir_version)
+    return profiles, exts
 
 
 def load_compiled_ig_extensions(
     sources: Sequence[str | Path],
+    *,
+    fhir_version: str | None = None,
 ) -> dict[str, CompiledExtension]:
     """Load, compile, and merge IG Extension StructureDefinitions with built-ins."""
-    _, exts = load_compiled_ig_bundle(sources)
+    _, exts = load_compiled_ig_bundle(sources, fhir_version=fhir_version)
     return exts
 
 
 def clear_ig_cache() -> None:
-    """Clear the compiled IG profiles/extensions cache and reset globals."""
+    """Clear the compiled IG profiles/extensions cache and reset all version registries."""
     with _CACHE_LOCK:
         _COMPILED_CACHE.clear()
         _COMPILED_EXT_CACHE.clear()
         _CONCEPT_MAP_CACHE.clear()
-        COMPILED_PROFILES.clear()
-        COMPILED_PROFILES.update(_BASE_COMPILED_PROFILES)
-        COMPILED_EXTENSIONS.clear()
-        COMPILED_EXTENSIONS.update(_BASE_COMPILED_EXTENSIONS)
+        _SOURCE_VERSIONS_CACHE.clear()
+    reset_compiled_version_caches()
 
 
 def load_ig_concept_maps(ig_sources: Sequence[str | Path]) -> ConceptMapRegistry:
@@ -1184,18 +1421,27 @@ def load_ig_concept_maps(ig_sources: Sequence[str | Path]) -> ConceptMapRegistry
     return registry.copy()
 
 
-def register_ig(sources: str | Path | Sequence[str | Path]) -> dict[str, CompiledProfile]:
+def register_ig(
+    sources: str | Path | Sequence[str | Path],
+    *,
+    fhir_version: str | None = None,
+) -> dict[str, CompiledProfile]:
     """Compile IG sources and register profiles and extensions globally."""
-    compiled, compiled_exts = load_compiled_ig_bundle(_normalize_sources(sources))
+    ver = resolve_effective_fhir_version(fhir_version, sources)
+    compiled, compiled_exts = load_compiled_ig_bundle(_normalize_sources(sources), fhir_version=ver)
+    target_profiles = COMPILED_PROFILES if ver == "r4" else get_compiled_profiles(ver)
+    target_exts = COMPILED_EXTENSIONS if ver == "r4" else get_compiled_extensions(ver)
     with _CACHE_LOCK:
-        COMPILED_PROFILES.update(compiled)
-        COMPILED_EXTENSIONS.update(compiled_exts)
-        return dict(COMPILED_PROFILES)
+        target_profiles.update(compiled)
+        target_exts.update(compiled_exts)
+        return dict(target_profiles)
 
 
 def load_compiled_ig_profiles(
     sources: str | Path | Sequence[str | Path],
+    *,
+    fhir_version: str | None = None,
 ) -> dict[str, CompiledProfile]:
-    """Load, compile, and merge IG profiles with built-in COMPILED_PROFILES."""
-    profiles, _ = load_compiled_ig_bundle(_normalize_sources(sources))
+    """Load, compile, and merge IG profiles with built-in compiled profiles."""
+    profiles, _ = load_compiled_ig_bundle(_normalize_sources(sources), fhir_version=fhir_version)
     return profiles

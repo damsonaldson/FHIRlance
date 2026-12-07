@@ -1,4 +1,4 @@
-"""Generate Pydantic v2 models for all FHIR R4 complex types, 146 resources, and IG profiles."""
+"""Generate Pydantic v2 models for FHIR R4, R4B, and R5 datatypes, resources, and IG profiles."""
 
 from __future__ import annotations
 
@@ -18,14 +18,18 @@ from fhirlance.vs_expansion import (
     merge_code_system_supplements,
 )
 
-R4_PKG = Path.home() / ".fhir" / "packages" / "hl7.fhir.r4.core#4.0.1" / "package"
-THO_PKG = Path.home() / ".fhir" / "packages" / "hl7.terminology.r4#6.2.0" / "package"
+_FHIR_PKGS = Path.home() / ".fhir" / "packages"
+R4_PKG = _FHIR_PKGS / "hl7.fhir.r4.core#4.0.1" / "package"
+R4B_PKG = _FHIR_PKGS / "hl7.fhir.r4b.core#4.3.0" / "package"
+R5_PKG = _FHIR_PKGS / "hl7.fhir.r5.core#5.0.0" / "package"
+THO_PKG = _FHIR_PKGS / "hl7.terminology.r4#6.2.0" / "package"
+THO_R5_PKG = _FHIR_PKGS / "hl7.terminology.r5#7.5.0" / "package"
 IG_PKGS = [
     R4_PKG,
-    Path.home() / ".fhir" / "packages" / "hl7.fhir.ca.baseline#1.2.0" / "package",
-    Path.home() / ".fhir" / "packages" / "ca.infoway.io.core#1.1.0-dft-preballot" / "package",
-    Path.home() / ".fhir" / "packages" / "hl7.fhir.uv.ips#1.0.0" / "package",
-    Path.home() / ".fhir" / "packages" / "hl7.fhir.us.core.r4#8.0.1" / "package",
+    _FHIR_PKGS / "hl7.fhir.ca.baseline#1.2.0" / "package",
+    _FHIR_PKGS / "ca.infoway.io.core#1.1.0-dft-preballot" / "package",
+    _FHIR_PKGS / "hl7.fhir.uv.ips#1.0.0" / "package",
+    _FHIR_PKGS / "hl7.fhir.us.core.r4#8.0.1" / "package",
 ]
 TERMINOLOGY_PKGS = [*IG_PKGS, THO_PKG]
 OUT_DIR = Path(__file__).resolve().parents[1] / "src" / "fhirlance"
@@ -65,10 +69,83 @@ _R4_SKIP_CONSTRAINT_PREFIXES = (
     "smp-",
     "msq-",
 )
+_R5_SKIP_CONSTRAINT_KEYS = frozenset(
+    {
+        "ele-1",
+        "txt-1",
+        "ext-1",
+        "pat-1",
+        "obs-6",
+        "obs-7",
+        "con-4",
+        "dom-2",
+        "dom-3",
+        "dom-4",
+        "dom-5",
+        "dom-6",
+    }
+)
+_R5_SKIP_CONSTRAINT_PREFIXES = ("bdl-",)
+
+SUPPORTED_VERSIONS = ("r4", "r4b", "r5")
+
+
+@dataclass(frozen=True, slots=True)
+class VersionTarget:
+    """Configuration for generating a versioned FHIR schema subpackage."""
+
+    version: str
+    label: str
+    core_pkg: Path
+    ig_pkgs: tuple[Path, ...]
+    tho_pkg: Path
+    skip_constraint_keys: frozenset[str]
+    skip_constraint_prefixes: tuple[str, ...]
+
+    @property
+    def terminology_pkgs(self) -> list[Path]:
+        return [*self.ig_pkgs, self.tho_pkg]
+
+
+def _get_version_target(version: str) -> VersionTarget:
+    """Build VersionTarget dynamically so monkeypatched module paths work in tests."""
+    if version == "r4":
+        return VersionTarget(
+            version="r4",
+            label="R4",
+            core_pkg=R4_PKG,
+            ig_pkgs=tuple(IG_PKGS),
+            tho_pkg=THO_PKG,
+            skip_constraint_keys=_R4_SKIP_CONSTRAINT_KEYS,
+            skip_constraint_prefixes=_R4_SKIP_CONSTRAINT_PREFIXES,
+        )
+    if version == "r4b":
+        return VersionTarget(
+            version="r4b",
+            label="R4B",
+            core_pkg=R4B_PKG,
+            ig_pkgs=(R4B_PKG,),
+            tho_pkg=THO_PKG,
+            skip_constraint_keys=_R4_SKIP_CONSTRAINT_KEYS,
+            skip_constraint_prefixes=_R4_SKIP_CONSTRAINT_PREFIXES,
+        )
+    if version == "r5":
+        return VersionTarget(
+            version="r5",
+            label="R5",
+            core_pkg=R5_PKG,
+            ig_pkgs=(R5_PKG,),
+            tho_pkg=THO_R5_PKG,
+            skip_constraint_keys=_R5_SKIP_CONSTRAINT_KEYS,
+            skip_constraint_prefixes=_R5_SKIP_CONSTRAINT_PREFIXES,
+        )
+    raise ValueError(f"Unsupported FHIR version target: {version!r}")
+
 
 PRIMITIVE_MAP: dict[str, str] = {
     "boolean": "StrictBool",
     "integer": "FHIRInteger",
+    "integer64": "FHIRInteger64",
     "decimal": "FHIRDecimal",
     "date": "FHIRDate",
     "dateTime": "FHIRDateTime",
@@ -570,7 +647,7 @@ def _resolve_base_class(
 ) -> str:
     if is_root and ctx.is_resource_pkg:
         has_meta = any(c["path"].endswith(".meta") for c in children)
-        return "DomainResourceR4" if has_meta else "FHIRBaseModel"
+        return "DomainResourceModel" if has_meta else "FHIRBaseModel"
     if class_name == "Extension":
         return "ExtensionBase"
     return "FHIRBaseModel"
@@ -605,7 +682,7 @@ def _emit_class(
     for ch in children:
         ch_path = ch["path"]
         raw_name = ch_path.rsplit(".", 1)[1]
-        if is_root and base == "DomainResourceR4" and raw_name in DOMAIN_BASE_FIELDS:
+        if is_root and base == "DomainResourceModel" and raw_name in DOMAIN_BASE_FIELDS:
             continue
 
         is_list = ch.get("max") == "*"
@@ -1257,16 +1334,19 @@ def _extract_preferred_resource_bindings(
 
 
 def _extract_base_resource_constraints(
-    r4_pkg: Path,
+    core_pkg: Path,
+    *,
+    skip_keys: frozenset[str] = _R4_SKIP_CONSTRAINT_KEYS,
+    skip_prefixes: tuple[str, ...] = _R4_SKIP_CONSTRAINT_PREFIXES,
 ) -> dict[str, list[dict[str, str]]]:
-    """Extract core ElementDefinition.constraint rules for base R4 resources."""
+    """Extract core ElementDefinition.constraint rules for base FHIR resources."""
     constraints: dict[str, list[dict[str, str]]] = {}
-    for sd in _load_base_resource_sds(r4_pkg):
+    for sd in _load_base_resource_sds(core_pkg):
         rtype = sd["id"]
         res_constraints = _extract_constraints(
             sd.get("snapshot", {}).get("element", []),
-            _R4_SKIP_CONSTRAINT_KEYS,
-            _R4_SKIP_CONSTRAINT_PREFIXES,
+            skip_keys,
+            skip_prefixes,
             skip_name_warnings=True,
         )
         if res_constraints:
@@ -1278,6 +1358,8 @@ def _generate_all_ig_profiles(
     ig_pkgs: list[Path],
     value_sets: dict[str, list[str]],
     terminology: _CompiledTerminology | None = None,
+    *,
+    version_label: str = "R4",
 ) -> str:
     """Extract constraint specs and compile terminology across configured IG packages."""
     sd_type_by_url = _collect_sd_types(ig_pkgs)
@@ -1299,8 +1381,8 @@ def _generate_all_ig_profiles(
     resolved = _resolve_all_profiles(profiles)
     resolved_extensions = resolve_all_extensions(extensions)
     header = (
-        '"""Profile constraints and terminology tables compiled '
-        'from R4 Core and IG packages."""\n\n'
+        f'"""Profile constraints and terminology tables compiled '
+        f'from {version_label} Core and IG packages."""\n\n'
         "from typing import Any\n\n"
     )
     cs_table = terminology.complete_cs if terminology is not None else {}
@@ -1328,16 +1410,18 @@ def _render_complex_types(
     complex_sds: list[dict[str, Any]],
     value_sets: dict[str, list[str]],
     known_types: set[str],
+    *,
+    version_label: str = "R4",
 ) -> str:
     blocks: list[str] = [
-        '"""Generated FHIR R4 complex datatypes (39 base types)."""',
+        f'"""Generated FHIR {version_label} complex datatypes ({len(complex_sds)} base types)."""',
         "from __future__ import annotations",
         "from typing import Annotated, Any, Literal",
         "from pydantic import Field, StrictBool, StrictStr, model_validator",
         "from fhirlance.base import (",
         "    ExtensionBase, FHIRBaseModel, FHIRCode, FHIRDate, FHIRDateTime, FHIRDecimal,",
-        "    FHIRId, FHIRInstant, FHIRInteger, FHIRPositiveInt, FHIRString, FHIRTime,",
-        "    FHIRUnsignedInt,",
+        "    FHIRId, FHIRInstant, FHIRInteger, FHIRInteger64, FHIRPositiveInt, FHIRString,",
+        "    FHIRTime, FHIRUnsignedInt,",
         ")",
         "",
         "class Element(FHIRBaseModel):",
@@ -1370,24 +1454,31 @@ def _render_resources(
     resource_sds: list[dict[str, Any]],
     value_sets: dict[str, list[str]],
     known_types: set[str],
+    *,
+    version: str = "r4",
+    version_label: str = "R4",
 ) -> tuple[str, list[str]]:
     mod_ext = (
         "    modifierExtension: Annotated[list[fhir_types.Extension], Field(min_length=1)] "
         "| None = None"
     )
+    res_doc = (
+        f'"""Generated FHIR {version_label} resource models '
+        f'({len(resource_sds)} base resources)."""'
+    )
     blocks: list[str] = [
-        '"""Generated FHIR R4 resource models (all 146 base R4 resources)."""',
+        res_doc,
         "from __future__ import annotations",
         "from typing import Annotated, Any, Literal",
         "from pydantic import Field, StrictBool, StrictStr, model_validator",
-        "from fhirlance import types as fhir_types",
+        f"from fhirlance.{version} import types as fhir_types",
         "from fhirlance.base import (",
         "    DomainResourceBase, FHIRBaseModel, FHIRCode, FHIRDate, FHIRDateTime, FHIRDecimal,",
-        "    FHIRId, FHIRInstant, FHIRInteger, FHIRPositiveInt, FHIRString, FHIRTime,",
-        "    FHIRUnsignedInt,",
+        "    FHIRId, FHIRInstant, FHIRInteger, FHIRInteger64, FHIRPositiveInt, FHIRString,",
+        "    FHIRTime, FHIRUnsignedInt,",
         ")",
         "",
-        "class DomainResourceR4(DomainResourceBase):",
+        "class DomainResourceModel(DomainResourceBase):",
         "    meta: fhir_types.Meta | None = None",
         "    text: fhir_types.Narrative | None = None",
         "    contained: Annotated[list[dict[str, Any]], Field(min_length=1)] | None = None",
@@ -1409,9 +1500,41 @@ def _render_resources(
     return "\n".join(blocks) + "\n", res_names
 
 
+def _render_version_init(version: str, label: str) -> str:
+    return (
+        f'"""Generated FHIR {label} schema package (types, resources, and profiles)."""\n\n'
+        f"from fhirlance.{version} import profiles, resources, types\n\n"
+        '__all__ = ["profiles", "resources", "types"]\n'
+    )
+
+
+def _render_r4_compat_shims() -> dict[str, str]:
+    """Render backward-compatible top-level R4 re-export shims."""
+    return {
+        "types.py": (
+            '"""Backward-compatible re-export of FHIR R4 complex datatypes."""\n\n'
+            "from fhirlance.r4.types import *  # noqa: F403\n"
+        ),
+        "resources.py": (
+            '"""Backward-compatible re-export of FHIR R4 resource models."""\n\n'
+            "from fhirlance.r4.resources import *  # noqa: F403\n"
+        ),
+        "profiles.py": (
+            '"""Backward-compatible re-export of FHIR R4 profile and terminology tables."""\n\n'
+            "from fhirlance.r4.profiles import *  # noqa: F403\n"
+        ),
+    }
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Regenerate or verify FHIR R4 models and IG profiles."
+        description="Regenerate or verify FHIR R4, R4B, and R5 models and IG profiles."
+    )
+    parser.add_argument(
+        "--version",
+        choices=(*SUPPORTED_VERSIONS, "all"),
+        default="r4",
+        help="FHIR version target to generate or check (default: r4; use 'all' for r4/r4b/r5).",
     )
     parser.add_argument(
         "--check",
@@ -1433,28 +1556,26 @@ def _check_generated_files(rendered: dict[str, str]) -> int:
             file=sys.stderr,
         )
         return 1
-    print("All generated files (types.py, resources.py, profiles.py) are up to date.")
+    print(f"All generated files ({', '.join(sorted(rendered))}) are up to date.")
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Regenerate types.py, resources.py, and profiles.py from cached HL7 FHIR packages."""
-    args = _parse_args(argv)
-    if not R4_PKG.exists():
-        print(f"Error: FHIR R4 core package not found at {R4_PKG}", file=sys.stderr)
-        return 1
+def _render_version_target(target: VersionTarget) -> tuple[dict[str, str], str]:
+    """Compile a single FHIR version target into its output file map and summary line."""
+    ig_pkgs = list(target.ig_pkgs)
+    term_pkgs = target.terminology_pkgs
 
-    r4_cs, r4_hierarchy = _load_complete_code_systems(IG_PKGS)
-    r4_vs_specs = _load_all_value_sets(IG_PKGS, r4_cs, r4_hierarchy)
-    r4_vs_codes = {u: s.codes for u, s in r4_vs_specs.items()}
+    core_cs, core_hierarchy = _load_complete_code_systems(ig_pkgs)
+    core_vs_specs = _load_all_value_sets(ig_pkgs, core_cs, core_hierarchy)
+    core_vs_codes = {u: s.codes for u, s in core_vs_specs.items()}
 
-    complete_cs, hierarchy_map = _load_complete_code_systems(TERMINOLOGY_PKGS)
-    vs_specs = _load_all_value_sets(TERMINOLOGY_PKGS, complete_cs, hierarchy_map)
+    complete_cs, hierarchy_map = _load_complete_code_systems(term_pkgs)
+    vs_specs = _load_all_value_sets(term_pkgs, complete_cs, hierarchy_map)
     value_set_codes = {u: s.codes for u, s in vs_specs.items()}
 
     sds = [
         json.loads(p.read_text(encoding="utf-8"))
-        for p in _glob_json(R4_PKG, "StructureDefinition-")
+        for p in _glob_json(target.core_pkg, "StructureDefinition-")
     ]
     complex_sds = [
         s
@@ -1464,7 +1585,9 @@ def main(argv: list[str] | None = None) -> int:
         and s.get("derivation") == "specialization"
     ]
     known_types = {s["id"] for s in complex_sds} | {"Element", "BackboneElement", "SimpleQuantity"}
-    types_content = _render_complex_types(complex_sds, r4_vs_codes, known_types)
+    types_content = _render_complex_types(
+        complex_sds, core_vs_codes, known_types, version_label=target.label
+    )
 
     resource_sds = [
         s
@@ -1473,14 +1596,24 @@ def main(argv: list[str] | None = None) -> int:
         and not s.get("abstract")
         and s.get("derivation") == "specialization"
     ]
-    resources_content, res_names = _render_resources(resource_sds, r4_vs_codes, known_types)
-    base_bindings = _extract_base_resource_bindings(R4_PKG)
-    complex_bindings = _extract_complex_type_bindings(R4_PKG, r4_vs_codes)
-    preferred_bindings = _extract_preferred_resource_bindings(R4_PKG)
-    base_constraints = _extract_base_resource_constraints(R4_PKG)
+    resources_content, res_names = _render_resources(
+        resource_sds,
+        core_vs_codes,
+        known_types,
+        version=target.version,
+        version_label=target.label,
+    )
+    base_bindings = _extract_base_resource_bindings(target.core_pkg)
+    complex_bindings = _extract_complex_type_bindings(target.core_pkg, core_vs_codes)
+    preferred_bindings = _extract_preferred_resource_bindings(target.core_pkg)
+    base_constraints = _extract_base_resource_constraints(
+        target.core_pkg,
+        skip_keys=target.skip_constraint_keys,
+        skip_prefixes=target.skip_constraint_prefixes,
+    )
 
     profiles_content = _generate_all_ig_profiles(
-        IG_PKGS,
+        ig_pkgs,
         value_set_codes,
         _CompiledTerminology(
             complete_cs=complete_cs,
@@ -1490,22 +1623,55 @@ def main(argv: list[str] | None = None) -> int:
             preferred_bindings=preferred_bindings,
             base_constraints=base_constraints,
         ),
+        version_label=target.label,
     )
+    prefix = f"{target.version}/"
     rendered = {
-        "types.py": types_content,
-        "resources.py": resources_content,
-        "profiles.py": profiles_content,
+        f"{prefix}__init__.py": _render_version_init(target.version, target.label),
+        f"{prefix}types.py": types_content,
+        f"{prefix}resources.py": resources_content,
+        f"{prefix}profiles.py": profiles_content,
     }
+    if target.version == "r4":
+        rendered.update(_render_r4_compat_shims())
+    summary = (
+        f"[{target.label}] Generated {len(complex_sds)} complex types and "
+        f"{len(res_names)} resources; compiled {len(complete_cs)} CodeSystems, "
+        f"{len(vs_specs)} ValueSets, {len(base_bindings)} base bindings, and "
+        f"{len(complex_bindings)} complex bindings."
+    )
+    return rendered, summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Regenerate versioned types.py, resources.py, and profiles.py from cached FHIR packages."""
+    args = _parse_args(argv)
+    versions = SUPPORTED_VERSIONS if args.version == "all" else (args.version,)
+    targets = [_get_version_target(ver) for ver in versions]
+    for target in targets:
+        if not target.core_pkg.exists():
+            print(
+                f"Error: FHIR {target.label} core package not found at {target.core_pkg}",
+                file=sys.stderr,
+            )
+            return 1
+
+    rendered: dict[str, str] = {}
+    summaries: list[str] = []
+    for target in targets:
+        ver_rendered, summary = _render_version_target(target)
+        rendered.update(ver_rendered)
+        summaries.append(summary)
+
     if args.check:
         return _check_generated_files(rendered)
 
-    for filename, content in rendered.items():
-        (OUT_DIR / filename).write_text(content, encoding="utf-8", newline="\n")
-    print(f"Generated {len(complex_sds)} complex types and {len(res_names)} R4 resources.")
-    print(
-        f"Compiled {len(complete_cs)} CodeSystems, {len(vs_specs)} ValueSets, "
-        f"{len(base_bindings)} base bindings, and {len(complex_bindings)} complex bindings."
-    )
+    for rel_path, content in rendered.items():
+        out_path = OUT_DIR / rel_path
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(content, encoding="utf-8", newline="\n")
+    for line in summaries:
+        print(line)
     return 0
 
 

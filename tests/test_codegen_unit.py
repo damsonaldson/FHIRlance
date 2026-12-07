@@ -362,20 +362,22 @@ def _patch_codegen_pipeline(
     r4_pkg = tmp_path / "r4_pkg"
     r4_pkg.mkdir()
     out_dir = tmp_path / "out"
-    out_dir.mkdir()
+    (out_dir / "r4").mkdir(parents=True)
 
     monkeypatch.setattr(mod, "R4_PKG", r4_pkg)
     monkeypatch.setattr(mod, "OUT_DIR", out_dir)
     monkeypatch.setattr(mod, "_load_complete_code_systems", lambda _pkgs: ({}, {}))
     monkeypatch.setattr(mod, "_load_all_value_sets", lambda _pkgs, _cs, _h: {})
     monkeypatch.setattr(mod, "_glob_json", lambda _pkg, _prefix: [])
-    monkeypatch.setattr(mod, "_render_complex_types", lambda *_a: rendered["types.py"])
-    monkeypatch.setattr(mod, "_render_resources", lambda *_a: (rendered["resources.py"], []))
+    monkeypatch.setattr(mod, "_render_complex_types", lambda *_a, **_kw: rendered["types.py"])
+    monkeypatch.setattr(mod, "_render_resources", lambda *_a, **_kw: (rendered["resources.py"], []))
     monkeypatch.setattr(mod, "_extract_base_resource_bindings", lambda _pkg: {})
     monkeypatch.setattr(mod, "_extract_complex_type_bindings", lambda _pkg, _vs: {})
     monkeypatch.setattr(mod, "_extract_preferred_resource_bindings", lambda _pkg: {})
-    monkeypatch.setattr(mod, "_extract_base_resource_constraints", lambda _pkg: {})
-    monkeypatch.setattr(mod, "_generate_all_ig_profiles", lambda *_a: rendered["profiles.py"])
+    monkeypatch.setattr(mod, "_extract_base_resource_constraints", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        mod, "_generate_all_ig_profiles", lambda *_a, **_kw: rendered["profiles.py"]
+    )
 
 
 def test_codegen_check_in_sync_returns_zero(
@@ -388,8 +390,12 @@ def test_codegen_check_in_sync_returns_zero(
         "profiles.py": "# profiles\n",
     }
     _patch_codegen_pipeline(mod, monkeypatch, tmp_path, rendered)
+    out = tmp_path / "out"
+    (out / "r4" / "__init__.py").write_text(mod._render_version_init("r4", "R4"), encoding="utf-8")
     for name, content in rendered.items():
-        (tmp_path / "out" / name).write_text(content, encoding="utf-8")
+        (out / "r4" / name).write_text(content, encoding="utf-8")
+    for name, content in mod._render_r4_compat_shims().items():
+        (out / name).write_text(content, encoding="utf-8")
 
     rc = mod.main(["--check"])
     captured = capsys.readouterr()
@@ -408,16 +414,20 @@ def test_codegen_check_drifted_or_missing_returns_one(
         "profiles.py": "# profiles\n",
     }
     _patch_codegen_pipeline(mod, monkeypatch, tmp_path, rendered)
-    (tmp_path / "out" / "types.py").write_text("# stale\n", encoding="utf-8")
-    (tmp_path / "out" / "resources.py").write_text("# resources\n", encoding="utf-8")
-    # profiles.py intentionally missing
+    out = tmp_path / "out"
+    (out / "r4" / "__init__.py").write_text(mod._render_version_init("r4", "R4"), encoding="utf-8")
+    (out / "r4" / "types.py").write_text("# stale\n", encoding="utf-8")
+    (out / "r4" / "resources.py").write_text("# resources\n", encoding="utf-8")
+    # r4/profiles.py intentionally missing
+    for name, content in mod._render_r4_compat_shims().items():
+        (out / name).write_text(content, encoding="utf-8")
 
     rc = mod.main(["--check"])
     captured = capsys.readouterr()
     assert rc == 1
-    assert "types.py" in captured.err
-    assert "profiles.py" in captured.err
-    assert "resources.py" not in captured.err
+    assert "r4/types.py" in captured.err
+    assert "r4/profiles.py" in captured.err
+    assert "r4/resources.py" not in captured.err
 
 
 def test_codegen_missing_r4_pkg_returns_one(

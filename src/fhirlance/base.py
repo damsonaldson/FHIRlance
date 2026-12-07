@@ -36,6 +36,9 @@ _FHIR_INSTANT_PATTERN = (
 _FHIR_TIME_PATTERN = r"^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?$"
 _FHIR_ID_PATTERN = r"^[A-Za-z0-9\-\.]{1,64}$"
 _FHIR_CODE_PATTERN = r"^[^\s]+(\s[^\s]+)*$"
+_FHIR_INT64_PATTERN = r"^(0|[-+]?[1-9][0-9]*)$"
+_INT64_MIN = -9_223_372_036_854_775_808
+_INT64_MAX = 9_223_372_036_854_775_807
 
 _ELEMENT_KEYS = frozenset({"id", "extension"})
 _FULL_DATE_PARTS = 3
@@ -54,6 +57,13 @@ def _check_int_not_bool(value: int) -> int:
     # Python bool subclasses int; reject True/False on integer FHIR primitives.
     if type(value) is bool:
         raise ValueError("Expected integer, got boolean")
+    return value
+
+
+def _check_int64_bounds(value: str) -> str:
+    parsed = int(value)
+    if parsed < _INT64_MIN or parsed > _INT64_MAX:
+        raise ValueError(f"FHIR integer64 out of signed 64-bit range: '{value}'")
     return value
 
 
@@ -108,6 +118,9 @@ FHIRUnsignedInt = Annotated[StrictInt, Field(ge=0), AfterValidator(_check_int_no
 FHIRInteger = Annotated[
     StrictInt, Field(ge=-2147483648, le=2147483647), AfterValidator(_check_int_not_bool)
 ]
+FHIRInteger64 = Annotated[
+    StrictStr, StringConstraints(pattern=_FHIR_INT64_PATTERN), AfterValidator(_check_int64_bounds)
+]
 FHIRDecimal = StrictFloat | Annotated[StrictInt, AfterValidator(_check_int_not_bool)]
 FHIRString = Annotated[StrictStr, StringConstraints(max_length=1048576)]
 
@@ -124,6 +137,7 @@ __all__ = [
     "FHIRId",
     "FHIRInstant",
     "FHIRInteger",
+    "FHIRInteger64",
     "FHIRPositiveInt",
     "FHIRString",
     "FHIRTime",

@@ -15,10 +15,16 @@ from itertools import repeat
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from fhirlance.ig_loader import load_compiled_ig_profiles
-from fhirlance.profile_engine import COMPILED_PROFILES
+from fhirlance.ig_loader import load_compiled_ig_bundle_with_version
 from fhirlance.resource_validator import _build_bundle_index, validate_resource
 from fhirlance.terminology import TxOptions, parse_tx_options
+from fhirlance.versions import (
+    DEFAULT_FHIR_VERSION,
+    FhirVersion,
+    get_compiled_profiles,
+    get_version_bundle,
+    normalize_fhir_version,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator, Sequence
@@ -95,6 +101,7 @@ class _ValidationOptions:
     best_practice: bool = False
     enforce_must_support: bool = False
     unknown_profile: str = "ignore"
+    fhir_version: FhirVersion = DEFAULT_FHIR_VERSION
 
 
 def _reject_bad_json_constant(val: str) -> Any:
@@ -123,6 +130,7 @@ def _record_validation(
         resource,
         profile_urls=list(options.profile_urls) if options.profile_urls else None,
         ig_sources=effective_ig,
+        fhir_version=options.fhir_version,
         tx=options.tx_options,
         _warnings_out=warnings,
         _bundle_index=options.bundle_index,
@@ -189,7 +197,9 @@ def _bundle_applicable_profile_urls(
     if not options.profile_urls:
         return None
     effective_map = (
-        options.compiled_profiles if options.compiled_profiles is not None else COMPILED_PROFILES
+        options.compiled_profiles
+        if options.compiled_profiles is not None
+        else get_compiled_profiles(options.fhir_version)
     )
     return tuple(
         url
@@ -207,7 +217,9 @@ def _prepare_bundle_validation(
 ) -> tuple[int, _ValidationOptions]:
     if not isinstance(data, dict) or data.get("resourceType") != "Bundle":
         return 0, options
-    bundle_index = _build_bundle_index(data)
+    bundle_index = _build_bundle_index(
+        data, resource_models=get_version_bundle(options.fhir_version).resource_models
+    )
     bundle_opts = replace(options, bundle_index=bundle_index)
     bundle_profile_urls = _bundle_applicable_profile_urls(options)
     bundle_valid = _record_validation(
@@ -342,6 +354,7 @@ def _validate_single_resource_result(
         resource,
         profile_urls=list(options.profile_urls) if options.profile_urls else None,
         ig_sources=effective_ig,
+        fhir_version=options.fhir_version,
         tx=options.tx_options,
         _warnings_out=warnings,
         _bundle_index=options.bundle_index,
@@ -628,13 +641,20 @@ def _build_validation_options(
     ig_sources: Sequence[str | Path] | None,
     kwargs: dict[str, Any],
 ) -> _ValidationOptions:
-    compiled_map = load_compiled_ig_profiles(ig_sources) if ig_sources else None
+    raw_ver = kwargs.get("fhir_version")
+    if ig_sources:
+        ver, compiled_map, _ = load_compiled_ig_bundle_with_version(
+            ig_sources, fhir_version=raw_ver
+        )
+    else:
+        ver = normalize_fhir_version(raw_ver)
+        compiled_map = None
     tx_raw = kwargs.get("tx", "local")
     strict_extensible = bool(kwargs.get("strict_extensible", False))
     tx_options = (
         tx_raw
         if isinstance(tx_raw, TxOptions)
-        else parse_tx_options(tx_raw, strict_extensible=strict_extensible)
+        else parse_tx_options(tx_raw, strict_extensible=strict_extensible, fhir_version=ver)
     )
     return _ValidationOptions(
         profile_urls=tuple(profile_urls) if profile_urls else None,
@@ -644,6 +664,7 @@ def _build_validation_options(
         best_practice=bool(kwargs.get("best_practice", False)),
         enforce_must_support=bool(kwargs.get("enforce_must_support", False)),
         unknown_profile=str(kwargs.get("unknown_profile", "ignore")),
+        fhir_version=ver,
     )
 
 
@@ -788,7 +809,9 @@ def _stream_json_path(
 
     bundle_opts = options
     if isinstance(data, dict) and data.get("resourceType") == "Bundle":
-        bundle_index = _build_bundle_index(data)
+        bundle_index = _build_bundle_index(
+            data, resource_models=get_version_bundle(options.fhir_version).resource_models
+        )
         bundle_opts = replace(options, bundle_index=bundle_index)
         bundle_profile_urls = _bundle_applicable_profile_urls(options)
         bundle_res = _validate_single_resource_result(

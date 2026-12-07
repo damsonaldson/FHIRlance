@@ -180,7 +180,7 @@ def _parse_depends_on(raw_list: Any) -> tuple[ConceptMapDependsOnSpec, ...]:
 
 
 def _parse_target(entry: dict[str, Any]) -> ConceptMapTargetSpec | None:
-    equiv = _opt_str(entry.get("equivalence"))
+    equiv = _opt_str(entry.get("equivalence")) or _opt_str(entry.get("relationship"))
     if equiv is None:
         return None
     return ConceptMapTargetSpec(
@@ -255,8 +255,18 @@ def parse_concept_map(data: dict[str, Any]) -> ConceptMapSpec | None:
         if isinstance(raw_groups, list)
         else ()
     )
-    source_uri = _opt_str(data.get("sourceUri")) or _opt_str(data.get("sourceCanonical"))
-    target_uri = _opt_str(data.get("targetUri")) or _opt_str(data.get("targetCanonical"))
+    source_uri = (
+        _opt_str(data.get("sourceUri"))
+        or _opt_str(data.get("sourceCanonical"))
+        or _opt_str(data.get("sourceScopeUri"))
+        or _opt_str(data.get("sourceScopeCanonical"))
+    )
+    target_uri = (
+        _opt_str(data.get("targetUri"))
+        or _opt_str(data.get("targetCanonical"))
+        or _opt_str(data.get("targetScopeUri"))
+        or _opt_str(data.get("targetScopeCanonical"))
+    )
     return ConceptMapSpec(
         url=_opt_str(data.get("url")) or "",
         version=_opt_str(data.get("version")),

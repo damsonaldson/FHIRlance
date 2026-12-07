@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from fhirlance import profiles as _profiles
@@ -13,6 +13,7 @@ from fhirlance.profile_engine import (
     pattern_matches,
 )
 from fhirlance.profiles import COMPLETE_CODE_SYSTEMS, VALUE_SET_SPECS
+from fhirlance.resources import RESOURCE_MODELS
 from fhirlance.terminology import (
     TxOptions,
     _lookup_value_set,
@@ -83,6 +84,8 @@ class _ValidationEnv:
     tx_options: TxOptions
     issues: list[str]
     warnings: list[str] | None
+    complete_systems: Mapping[str, Any] = field(default_factory=lambda: COMPLETE_CODE_SYSTEMS)
+    resource_models: Mapping[str, Any] = field(default_factory=lambda: RESOURCE_MODELS)
 
 
 def _to_value_key(fhir_type: str) -> str:
@@ -90,13 +93,17 @@ def _to_value_key(fhir_type: str) -> str:
     return f"value{mapped[0].upper()}{mapped[1:]}" if mapped else ""
 
 
-def _compile_binding(raw_binding: dict[str, Any] | None, path: str) -> CompiledBindingRule | None:
+def _compile_binding(
+    raw_binding: dict[str, Any] | None,
+    path: str,
+    value_set_specs: Mapping[str, Any] = VALUE_SET_SPECS,
+) -> CompiledBindingRule | None:
     if not raw_binding:
         return None
     vs_url = str(raw_binding.get("value_set") or "")
     if not vs_url:
         return None
-    raw_vs = raw_binding.get("vs_spec") or _lookup_value_set(vs_url, VALUE_SET_SPECS)
+    raw_vs = raw_binding.get("vs_spec") or _lookup_value_set(vs_url, value_set_specs)
     return CompiledBindingRule(
         path=path,
         parts=(),
@@ -106,11 +113,15 @@ def _compile_binding(raw_binding: dict[str, Any] | None, path: str) -> CompiledB
     )
 
 
-def _compile_node(raw: dict[str, Any], path_prefix: str) -> ExtensionNodeSpec:
+def _compile_node(
+    raw: dict[str, Any],
+    path_prefix: str,
+    value_set_specs: Mapping[str, Any] = VALUE_SET_SPECS,
+) -> ExtensionNodeSpec:
     val_types = frozenset(str(t) for t in (raw.get("value_types") or ()) if t)
     allowed_keys = frozenset(_to_value_key(t) for t in val_types if _to_value_key(t))
     sub_compiled = {
-        url: _compile_node(sub, f"{path_prefix}.extension:{url}")
+        url: _compile_node(sub, f"{path_prefix}.extension:{url}", value_set_specs)
         for url, sub in (raw.get("sub_extensions") or {}).items()
     }
     return ExtensionNodeSpec(
@@ -121,7 +132,9 @@ def _compile_node(raw: dict[str, Any], path_prefix: str) -> ExtensionNodeSpec:
         value_required=bool(raw.get("value_required")),
         value_types=val_types,
         allowed_value_keys=allowed_keys,
-        value_binding=_compile_binding(raw.get("value_binding"), f"{path_prefix}.value[x]"),
+        value_binding=_compile_binding(
+            raw.get("value_binding"), f"{path_prefix}.value[x]", value_set_specs
+        ),
         value_target_types=frozenset(str(t) for t in (raw.get("value_target_types") or ()) if t),
         has_value_fixed=bool(raw.get("has_value_fixed")),
         value_fixed=raw.get("value_fixed"),
@@ -136,7 +149,11 @@ def _compile_node(raw: dict[str, Any], path_prefix: str) -> ExtensionNodeSpec:
     )
 
 
-def compile_extensions(raw: Mapping[str, dict[str, Any]]) -> dict[str, CompiledExtension]:
+def compile_extensions(
+    raw: Mapping[str, dict[str, Any]],
+    *,
+    value_set_specs: Mapping[str, Any] = VALUE_SET_SPECS,
+) -> dict[str, CompiledExtension]:
     """Compile raw Extension StructureDefinition dicts into runtime rules."""
     compiled: dict[str, CompiledExtension] = {}
     for url, spec in raw.items():
@@ -150,7 +167,7 @@ def compile_extensions(raw: Mapping[str, dict[str, Any]]) -> dict[str, CompiledE
             url=clean_url,
             is_modifier=bool(spec.get("is_modifier")),
             contexts=contexts,
-            node=_compile_node(spec["node"], f"Extension[{clean_url}]"),
+            node=_compile_node(spec["node"], f"Extension[{clean_url}]", value_set_specs),
         )
     return compiled
 
@@ -282,7 +299,7 @@ def _validate_value_binding(
         env.tx_options,
         profile_prefix="Extension: ",
         vs_spec=binding.vs_spec,
-        complete_systems=COMPLETE_CODE_SYSTEMS,
+        complete_systems=env.complete_systems,
     )
     env.issues.extend(res.errors)
     if env.warnings is not None and res.warnings:
@@ -312,7 +329,11 @@ def _validate_single_value_item(
         )
     if node.value_target_types and val_key == "valueReference" and isinstance(val, dict):
         ref_str = val.get("reference")
-        ref_rt = _extract_ref_resource_type(ref_str) if isinstance(ref_str, str) else None
+        ref_rt = (
+            _extract_ref_resource_type(ref_str, env.resource_models)
+            if isinstance(ref_str, str)
+            else None
+        )
         if ref_rt is not None and ref_rt not in node.value_target_types:
             env.issues.append(
                 f"Extension[{ext_path}]: Reference target '{ref_rt}' not in "
@@ -649,6 +670,8 @@ def validate_extensions(
     *,
     compiled_extensions: Mapping[str, CompiledExtension] = COMPILED_EXTENSIONS,
     tx: TxOptions | str = "local",
+    _complete_systems: Mapping[str, Any] = COMPLETE_CODE_SYSTEMS,
+    _resource_models: Mapping[str, Any] = RESOURCE_MODELS,
     _warnings_out: list[str] | None = None,
     _skip_precheck: bool = False,
 ) -> list[str]:
@@ -662,6 +685,8 @@ def validate_extensions(
         tx_options=tx_options,
         issues=issues,
         warnings=_warnings_out,
+        complete_systems=_complete_systems,
+        resource_models=_resource_models,
     )
     root_ctx = _WalkContext(
         full_path=rtype,

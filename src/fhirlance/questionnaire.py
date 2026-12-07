@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import operator as _op
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any, TypeGuard
 
 from fhirlance.profiles import VALUE_SET_SPECS
@@ -28,6 +28,7 @@ _ENABLE_WHEN_ANSWER_KEYS: dict[str, frozenset[str]] = {
     "open-choice": frozenset(
         {"answerCoding", "answerString", "answerDate", "answerTime", "answerInteger"}
     ),
+    "coding": frozenset({"answerCoding", "answerString"}),
     "quantity": frozenset({"answerQuantity"}),
     "reference": frozenset({"answerReference"}),
     "group": frozenset(),
@@ -48,6 +49,7 @@ _RESPONSE_VALUE_KEYS: dict[str, frozenset[str]] = {
     "open-choice": frozenset(
         {"valueCoding", "valueString", "valueDate", "valueTime", "valueInteger"}
     ),
+    "coding": frozenset({"valueCoding", "valueString"}),
     "attachment": frozenset({"valueAttachment"}),
     "quantity": frozenset({"valueQuantity"}),
     "reference": frozenset({"valueReference"}),
@@ -68,6 +70,7 @@ class _QuestionnaireValidationCtx:
     tx_options: TxOptions | None
     errors: list[str]
     warnings: list[str]
+    value_set_specs: Mapping[str, Any] = field(default_factory=lambda: VALUE_SET_SPECS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +78,7 @@ class _ResponseValidationCtx:
     q_index: _QuestionnaireIndex
     tx_options: TxOptions | None
     errors: list[str]
+    value_set_specs: Mapping[str, Any] = field(default_factory=lambda: VALUE_SET_SPECS)
 
 
 def _strip_canonical_version(canonical: str) -> str:
@@ -174,7 +178,7 @@ def _validate_questionnaire_items(
             and answer_vs
         ):
             canonical = _strip_canonical_version(answer_vs)
-            if canonical not in VALUE_SET_SPECS:
+            if canonical not in ctx.value_set_specs:
                 ctx.warnings.append(
                     f"{item_path}.answerValueSet: ValueSet '{answer_vs}' is not in "
                     "known VALUE_SET_SPECS"
@@ -187,8 +191,10 @@ def validate_questionnaire_semantics(
     resource: dict[str, Any],
     tx_options: TxOptions | None = None,
     warnings_out: list[str] | None = None,
+    *,
+    value_set_specs: Mapping[str, Any] | None = None,
 ) -> list[str]:
-    """Validate semantic constraints on a FHIR R4 Questionnaire resource."""
+    """Validate semantic constraints on a FHIR Questionnaire resource."""
     errors: list[str] = []
     warnings: list[str] = []
     index = _build_questionnaire_index(resource)
@@ -197,6 +203,7 @@ def validate_questionnaire_semantics(
         tx_options=tx_options,
         errors=errors,
         warnings=warnings,
+        value_set_specs=value_set_specs if value_set_specs is not None else VALUE_SET_SPECS,
     )
     _validate_questionnaire_items(index.root_items, "Questionnaire", ctx)
     if warnings_out is not None and warnings:
@@ -269,14 +276,14 @@ def _validate_response_answer(
             and val_key in ("valueCoding", "valueString")
         ):
             vs_url = _strip_canonical_version(raw_vs)
-            if vs_url in VALUE_SET_SPECS:
+            if vs_url in ctx.value_set_specs:
                 res = validate_binding_value(
                     ans[val_key],
                     f"{ans_path}.{val_key}",
                     vs_url,
                     "required",
                     ctx.tx_options,
-                    vs_spec=VALUE_SET_SPECS[vs_url],
+                    vs_spec=ctx.value_set_specs[vs_url],
                 )
                 ctx.errors.extend(res.errors)
 
@@ -469,11 +476,18 @@ def validate_questionnaire_response_against_questionnaire(
     response: dict[str, Any],
     questionnaire: dict[str, Any],
     tx_options: TxOptions | None = None,
+    *,
+    value_set_specs: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Validate a QuestionnaireResponse against its referenced Questionnaire."""
     errors: list[str] = []
     q_index = _build_questionnaire_index(questionnaire)
-    ctx = _ResponseValidationCtx(q_index=q_index, tx_options=tx_options, errors=errors)
+    ctx = _ResponseValidationCtx(
+        q_index=q_index,
+        tx_options=tx_options,
+        errors=errors,
+        value_set_specs=value_set_specs if value_set_specs is not None else VALUE_SET_SPECS,
+    )
 
     _validate_response_items(response.get("item"), "QuestionnaireResponse", ctx)
 
