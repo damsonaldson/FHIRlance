@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,8 @@ name = "fhirlance"
 version = "0.4.0"
 description = "High-performance FHIR R4 structural and multi-IG profile validator backed by Pydantic v2 (Rust pydantic-core)."
 readme = "README.md"
-license = { text = "PolyForm-Noncommercial-1.0.0" }
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 authors = [
     { name = "Sam Donaldson", email = "samdonaldson.ca@gmail.com" },
@@ -33,7 +34,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
     "ruff>=0.8.0",
-    "twine>=5.0.0",
+    "twine>=6.1.0",
     "uvicorn>=0.30.0",
 ]
 
