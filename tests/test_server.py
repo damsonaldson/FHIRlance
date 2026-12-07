@@ -1114,3 +1114,46 @@ def test_cleanup_stale_uds_removes_only_sockets(
     monkeypatch.setattr(os, "unlink", lambda p: unlinked.append(str(p)))
     _cleanup_stale_uds(fake_sock)
     assert unlinked == [fake_sock]
+
+
+def test_live_uvicorn_r5_tcp_end_to_end() -> None:
+    port = _free_tcp_port()
+    app = create_app(ServerConfig(fhir_version="r5", tx="local"))
+    uv_config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_level="error",
+        access_log=False,
+    )
+    server = uvicorn.Server(uv_config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        _wait_for_server(server)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            status, body = _http_call(conn, "GET", "/healthz")
+            assert status == 200
+            health = json.loads(body)
+            assert health["fhir_version"] == "r5"
+            assert health["resources"] == 158
+
+            r5_inv = json.dumps({"resourceType": "InventoryItem", "status": "active"}).encode(
+                "utf-8"
+            )
+            status, body = _http_call(conn, "POST", "/filter", body=r5_inv)
+            assert status == 204
+            assert body == b""
+
+            bad_r5 = json.dumps({"resourceType": "InventoryItem", "bogus": 1}).encode("utf-8")
+            status, body = _http_call(conn, "POST", "/filter", body=bad_r5)
+            assert status == 422
+            oo = json.loads(body)
+            assert oo["resourceType"] == "OperationOutcome"
+            assert validate_resource(oo, fhir_version="r5") == []
+        finally:
+            conn.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
