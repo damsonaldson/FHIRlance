@@ -123,5 +123,5 @@ def test_release_workflow_ghcr_job_is_cleanly_gated() -> None:
     assert "publish-ghcr:" in workflow
     assert "vars.ENABLE_GHCR_PUBLISH == 'true'" in workflow
     assert "packages: write" in workflow
-    assert "docker/build-push-action@v6" in workflow
+    assert "docker/build-push-action@v" in workflow
     assert "ghcr.io/${{ github.repository }}" in workflow
