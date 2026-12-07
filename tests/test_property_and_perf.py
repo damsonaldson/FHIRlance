@@ -35,19 +35,31 @@ def test_validate_resource_never_crashes_on_arbitrary_json(payload: Any) -> None
 
 
 @given(
+    fhir_version=st.sampled_from(["r4", "r4b", "r5"]),
     resource_type=st.sampled_from(
-        ["Patient", "Observation", "Condition", "Bundle", "Organization"]
+        [
+            "Patient",
+            "Observation",
+            "Condition",
+            "Bundle",
+            "Organization",
+            "Subscription",
+            "SubscriptionTopic",
+            "InventoryItem",
+            "QuestionnaireResponse",
+        ]
     ),
     extra=st.dictionaries(st.text(min_size=1, max_size=20), _JSON_VALUES, max_size=6),
 )
-@settings(max_examples=100, deadline=None)
+@settings(max_examples=120, deadline=None)
 def test_validate_resource_handles_arbitrary_fields_on_real_resources(
+    fhir_version: str,
     resource_type: str,
     extra: dict[str, Any],
 ) -> None:
-    """Known resource types with arbitrary mutated fields never raise unhandled exceptions."""
+    """Known resource types across R4/R4B/R5 with arbitrary fields never raise unhandled errors."""
     payload = {**extra, "resourceType": resource_type}
-    issues = validate_resource(payload)
+    issues = validate_resource(payload, fhir_version=fhir_version)
     assert isinstance(issues, list)
     assert all(isinstance(msg, str) for msg in issues)
 
@@ -70,13 +82,17 @@ def test_rust_hot_path_guard_and_throughput() -> None:
         "gender": "female",
         "birthDate": "1990-05-15",
     }
-    # Warm up and verify 200 validations complete comfortably under 0.5s in Python/Rust.
-    assert validate_resource(patient) == []
-    t0 = time.perf_counter()
-    for _ in range(200):
-        assert validate_resource(patient) == []
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 0.5, f"Hot-path throughput regression: 200 patients took {elapsed:.3f}s"
+    # Warm up and verify 200 validations stay fast across R4, R4B, and R5.
+    budget = 2.5 if sys.gettrace() is not None else 0.5
+    for ver in ("r4", "r4b", "r5"):
+        assert validate_resource(patient, fhir_version=ver) == []
+        t0 = time.perf_counter()
+        for _ in range(200):
+            assert validate_resource(patient, fhir_version=ver) == []
+        elapsed = time.perf_counter() - t0
+        assert elapsed < budget, (
+            f"Hot-path throughput regression ({ver}): 200 patients took {elapsed:.3f}s"
+        )
 
 
 def _load_benchmark_script() -> Any:

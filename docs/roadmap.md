@@ -9,7 +9,7 @@
 flowchart LR
     T1["Tier 1 (Done)<br/>Extensions, Full Slicing,<br/>Bundle Refs & Datatype Bindings"] --> T2["Tier 2 (Done)<br/>Core R4 Conformance/Forms/ConceptMap,<br/>Combinator FHIRPath & Transitive IGs"]
     T2 --> T3["Tier 3 (Done)<br/>fhirlance serve UDS Daemon,<br/>HAPI/Envoy Integrations, OCI & mmap"]
-    T3 --> T4["Tier 4 (Long-Term)<br/>Multi-Version R4B/R5"]
+    T3 --> T4["Tier 4 (Done)<br/>Multi-Version R4 / R4B / R5"]
 ```
 
 ---
@@ -22,7 +22,7 @@ flowchart LR
 | **Tier 1 (`v0.2.0`)** | `v0.2.0` | **Done** | **Highest-Footprint Structures**: Extension `StructureDefinition`s, Full Slicing (`type`/`profile`/`exists`, slice `max`, `closed`/`ordered`, nested sub-slicing), `Bundle` Reference/`targetProfile`/`aggregation` Graph & Outer `Bundle` Check, Complex Datatype Bindings (`Identifier.type`, `ContactPoint`, `Address`), Single-Pass Scan | [`extensions.py`](../src/fhirlance/extensions.py), [`slicing_spec.py`](../src/fhirlance/slicing_spec.py), [`profile_engine.py`](../src/fhirlance/profile_engine.py), [`resource_validator.py`](../src/fhirlance/resource_validator.py) |
 | **Tier 2 (`v0.3.0`)** | `v0.3.0` | **Done** | **Core R4 Conformance, Forms, Terminology & IG Ecosystem**: `Questionnaire`/`QuestionnaireResponse` (`que-*`, `enableWhen`/`answerOption`), `CapabilityStatement`/`OperationDefinition`/`SearchParameter`, `ConceptMap` (`$translate`), `Subscription`, `TestScript`/`StructureMap`/`GraphDefinition`/`MolecularSequence`/`MedicinalProduct*`/`VerificationResult`; Zero-`exec` AST-Combinator FHIRPath (`fhirpath.py`, `38` base invariant sets / `91` rules), `maxLength`/`minValue`/`maxValue`/`type.profile`, Transitive `package.json` IG Dependencies & `fhirlance pkg install`, Versioned Canonicals (`url\|version`), `CodeSystem.supplements`, `compose.include.filter`/`exclude`/`expansion.contains`, `--best-practice`, `--enforce-must-support`, `--unknown-profile` | [`fhirpath.py`](../src/fhirlance/fhirpath.py), [`specialized_invariants.py`](../src/fhirlance/specialized_invariants.py), [`questionnaire.py`](../src/fhirlance/questionnaire.py), [`conceptmap.py`](../src/fhirlance/conceptmap.py), [`pkg_manager.py`](../src/fhirlance/pkg_manager.py), [`vs_expansion.py`](../src/fhirlance/vs_expansion.py) |
 | **Tier 3 (`v0.4.0`)** | `v0.4.0` | **Done** | **Server & Enterprise Scale**: `fhirlance serve` UDS/HTTP `$validate`/`/filter` Sidecar, **HAPI FHIR Raw-Byte Interceptor**, Envoy `ext_authz` Edge Filter, OCI `Dockerfile` / Docker Compose / Kubernetes Manifests & GHCR Publish, `mmap` Multi-GB NDJSON Streaming (`--stream`) | [`server.py`](../src/fhirlance/server.py), [`dataset.py`](../src/fhirlance/dataset.py), [`FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java), [`envoy.yaml`](../integrations/envoy/envoy.yaml), [`Dockerfile`](../Dockerfile) |
-| **Tier 4 (`v1.0.0`)** | `v1.0.0` | **Long-Term** | **Multi-Version FHIR Support**: `R4B` & `R5` Codegen Targets | [`generate_models.py`](../scripts/generate_models.py), [`resources.py`](../src/fhirlance/resources.py) |
+| **Tier 4 (`v1.0.0`)** | `v1.0.0` | **Done** | **Multi-Version FHIR Support**: `R4` (`146` resources), `R4B` (`141` resources), & `R5` (`158` resources) lazy versioned packages (`fhirlance.r4`, `fhirlance.r4b`, `fhirlance.r5`), `--fhir-version {r4,r4b,r5}`, `FHIRInteger64`, IG `fhirVersions` auto-detection | [`versions.py`](../src/fhirlance/versions.py), [`generate_models.py`](../scripts/generate_models.py), [`r4/`](../src/fhirlance/r4/), [`r4b/`](../src/fhirlance/r4b/), [`r5/`](../src/fhirlance/r5/) |
 
 ---
 
@@ -111,12 +111,16 @@ All four Tier 3 pillars are implemented and verified on `main`:
 
 ---
 
-## Tier 4: Multi-Version FHIR Support (`v1.0.0`)
+## Tier 4: Multi-Version FHIR Support (`v1.0.0` — Done)
 
-Long-term multi-version platform target:
+Multi-version FHIR R4, R4B, and R5 support is implemented and verified on `main` (PR #51):
 
-1. **Multi-Version FHIR Support (`R4B` & `R5`)**
-   - Parameterize [`generate_models.py`](../scripts/generate_models.py) to emit versioned schema modules (`fhirlance.r4`, `fhirlance.r4b`, `fhirlance.r5`).
+1. **Multi-Version FHIR Support (`R4`, `R4B` & `R5`)** *(Done — #51)*
+   - Parameterized [`generate_models.py`](../scripts/generate_models.py) (`VersionTarget`) to emit isolated versioned schema packages (`fhirlance.r4`, `fhirlance.r4b`, `fhirlance.r5`) while keeping top-level R4 modules as backward-compatible re-export shims:
+     - **R4**: `146` resources (`606` resource models, `55` datatype models), `198` profiles, `441` extensions, `3,061` CodeSystems, `7,139` ValueSets
+     - **R4B**: `141` resources (`625` resource models, `55` datatype models), `43` profiles, `398` extensions, `2,597` CodeSystems, `6,358` ValueSets
+     - **R5**: `158` resources (`772` resource models, `61` datatype models), `66` profiles, `2,720` CodeSystems, `6,655` ValueSets, plus 64-bit `FHIRInteger64` and R5 `ConceptMap` semantics
+   - Added lazy version registry ([`versions.py`](../src/fhirlance/versions.py)), `--fhir-version {r4,r4b,r5}` on `fhirlance` and `fhirlance serve`, `fhir_version` Python API support, and automatic `fhirVersions` detection from IG `package.json`.
 
 > [!NOTE]
 > **Deferred: Native Rust C-ABI (`libfhirlance`) + Java Panama FFI**

@@ -9,6 +9,7 @@ repos:
       - id: check-merge-conflict
       - id: check-added-large-files
         args: ["--maxkb=1024"]
+        exclude: '^src/fhirlance/(r4|r4b|r5)/profiles\.py$'
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.9.6
@@ -22,6 +23,6 @@ repos:
       - id: mypy
         name: mypy (strict)
         entry: python -c "import os, subprocess, sys; p = os.path.join('.venv', 'Scripts' if os.name == 'nt' else 'bin', 'python.exe' if os.name == 'nt' else 'python'); sys.exit(subprocess.call([p if os.path.exists(p) else sys.executable, '-m', 'mypy']))"
-        language: python
+        language: system
         pass_filenames: false
         types: [python]

@@ -1,6 +1,6 @@
 # Proof of Functional Equivalence & Test Suite Architecture
 
-This document details how **FHIRlance** proves functional equivalence with the official HL7 Java Reference Implementation (**`validator_cli.jar`**) and describes the architecture, breadth, and scenario coverage of the repository's test suite (**3,044 pytest test items** / **3,034 offline** at **97.16% statement and branch coverage**).
+This document details how **FHIRlance** proves functional equivalence with the official HL7 Java Reference Implementation (**`validator_cli.jar`**) and describes the architecture, breadth, and scenario coverage of the repository's test suite (**3,734 pytest test items** / **3,722 offline** at **97.06% statement and branch coverage**).
 
 ---
 
@@ -94,7 +94,7 @@ While FHIRlance maintains exact equivalence with `validator_cli.jar` for in-scop
 
 ## 2. Test Suite Scale, Breadth & Coverage Summary
 
-The FHIRlance test suite in `tests/` contains **3,034 offline collected pytest items** (plus 10 live HL7 equivalence tests, **3,044 total**) covering R4 resources, datatypes, primitives, invariants, FHIRPath AST constraints, specialized R4 resources, extensions, slicing, Bundle references, terminology, element constraints, transitive IG packages, and IG profiles.
+The FHIRlance test suite in `tests/` contains **3,722 offline collected pytest items** (plus 12 live HL7 equivalence tests, **3,734 total**) covering R4, R4B, and R5 resources, datatypes, primitives, invariants, FHIRPath AST constraints, specialized R4 resources, extensions, slicing, Bundle references, terminology, element constraints, transitive IG packages, IG profiles, `fhirlance serve`, and `mmap` streaming.
 
 ### 2.1 Quantitative Overview by Test Module
 
@@ -126,13 +126,13 @@ The FHIRlance test suite in `tests/` contains **3,034 offline collected pytest i
 | [`tests/test_tier2_edge_and_coverage_gaps.py`](../tests/test_tier2_edge_and_coverage_gaps.py) | **5** | Extension `value[x]` bindings & `targetProfile` extraction, `fhirpath` context matching, two-pass forward ValueSet resolution, `contained[]` warning propagation, and CLI `pkg` usage exit |
 | [`tests/test_transitive_ig_and_unknown_profile.py`](../tests/test_transitive_ig_and_unknown_profile.py) | **4** | Transitive package dependency loading, runtime IG supplements/filters/versioned VS, versioned built-in terminology lookup, and `--unknown-profile` (`ignore`/`warning`/`error`) |
 | [`tests/test_all_146_live_hl7_equivalence.py`](../tests/test_all_146_live_hl7_equivalence.py) | **2** (`1` offline + `1` `hl7_live`) | Batch equivalence across all **146 R4 resource types** (146 valid + 146 mutated) + **50 targeted invariant, primitive, choice, recursive, Tier 2, and multi-IG profile cases** in a single `validator_cli.jar` run |
-| **Total** | **3,044** (**3,034** offline + **10** `hl7_live`) | **97.16% branch coverage across `src/fhirlance/` (`0` skipped)** |
+| **Total** | **3,734** (**3,722** offline + **12** `hl7_live`) | **97.06% branch coverage across `src/fhirlance/` (`0` skipped)** |
 
 ---
 
 ### 2.2 Code Coverage by Module (`src/fhirlance/`)
 
-Running `pytest -m "not hl7_live" --cov --cov-report=term-missing` achieves **97.16% branch coverage** across all handwritten modules (above the 95% CI gate enforced in `pyproject.toml`):
+Running `pytest -m "not hl7_live" --cov --cov-report=term-missing` achieves **97.06% branch coverage** across all handwritten modules (above the 95% CI gate enforced in `pyproject.toml`):
 
 | Module | Statements | Missed | Branches | Partial | Coverage |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -157,7 +157,7 @@ Running `pytest -m "not hl7_live" --cov --cov-report=term-missing` achieves **97
 | `src/fhirlance/terminology.py` | 626 | 4 | 312 | 5 | **99%** |
 | `src/fhirlance/validator.py` | 8 | 0 | 0 | 0 | **100%** |
 | `src/fhirlance/vs_expansion.py` | 323 | 2 | 184 | 9 | **98%** |
-| **TOTAL** | **6,676** | **107** | **3,276** | **172** | **97.16%** |
+| **TOTAL** | **7,804** | **138** | **3,666** | **191** | **97.06%** |
 
 ---
 
@@ -284,19 +284,19 @@ Contains **58 pytest items** (32 unit + 26 integration) exercising the complete 
 This section is automatically updated on every build by [`scripts/benchmark_performance.py`](../scripts/benchmark_performance.py) (`python scripts/benchmark_performance.py --update-docs`, with structured JSON output saved to [`docs/benchmark-results.json`](benchmark-results.json)).
 
 It compares:
-1. **FHIRlance Standard Validation Mode** (`validate_resource` returning `list[str]`) against the **342-resource Master Equivalence Corpus** (all `146` R4 resource types, invariants, specialized resources, and `5` IGs) and the **3,044-item Master Test Suite**.
+1. **FHIRlance Standard Validation Mode** (`validate_resource` returning `list[str]`) against the **342-resource Master Equivalence Corpus** (all `146` R4 resource types, invariants, specialized resources, and `5` IGs) and the **3,734-item Master Test Suite**.
 2. **FHIRlance "FHIR Output" (`OperationOutcome`) Mode** (`validate_to_operation_outcome` & `format_dataset_report(..., output_format="operation-outcome")` emitting compliant FHIR R4 `OperationOutcome` resources with structured `IssueType` codes and FHIRPath `expression` locations).
 3. **Official HL7 Baseline Validator (`validator_cli.jar`)** (`-version 4.0.1 -tx n/a -ig hl7.fhir.uv.ips#1.0.0 -ig hl7.fhir.us.core.r4#8.0.1 -output outcome.json`) against the **exact same 342-resource dataset**.
 
 <!-- PERFORMANCE_BENCHMARK_START -->
-**Release**: `v0.3.0` | **Python**: `3.13.18` | **Pydantic**: `v2.14.3` (Rust `pydantic-core`) | **Master Suite**: `3,044` pytest items (`3,034` offline, `97.16%` coverage) | **Updated**: `2026-11-19 11:08 UTC`
+**Release**: `v1.0.0` | **Python**: `3.13.18` | **Pydantic**: `v2.14.3` (Rust `pydantic-core`) | **Master Suite**: `3,734` pytest items (`3,722` offline, `97.06%` coverage) | **Updated**: `2026-12-07 23:19 UTC`
 
 #### 1. Master Equivalence Dataset (`342` Resources, `146` R4 Types, `10` Invariants & `5` IGs)
 
 | Validator / Mode | Batch (`342`) | Latency | Throughput | Speedup |
 | :--- | ---: | ---: | ---: | ---: |
-| **FHIRlance — Standard Mode** | **`41.14 ms`** | **`120.3 µs`** | **`8,314 /s`** | **`854.0x`** |
-| **FHIRlance — FHIR Output (`OperationOutcome`) Mode** | **`44.84 ms`** | **`131.1 µs`** | **`7,627 /s`** | **`783.5x`** |
+| **FHIRlance — Standard Mode** | **`43.84 ms`** | **`128.2 µs`** | **`7,801 /s`** | **`801.3x`** |
+| **FHIRlance — FHIR Output (`OperationOutcome`) Mode** | **`48.31 ms`** | **`141.3 µs`** | **`7,079 /s`** | **`727.2x`** |
 | **Official HL7 Baseline Validator** | `35.13 s` | `102.7 ms` | `9.74 /s` | `1.0x` |
 
 <sub>Standard: `validate_resource()` · FHIR Output: `validate_to_operation_outcome()` · HL7 Baseline: `validator_cli.jar -version 4.0.1 -tx n/a`</sub>
@@ -305,8 +305,8 @@ It compares:
 
 | Workload | Volume | Elapsed | Throughput |
 | :--- | ---: | ---: | ---: |
-| **NDJSON Batch** (`validate_dataset`, JSON) | `1,000` res | **`158.54 ms`** | **`6,308 /s`** |
-| **NDJSON Batch** (`--format operation-outcome`) | `1,000` res | **`156.22 ms`** | **`6,401 /s`** |
-| **Offline Pytest Suite** (`not hl7_live`) | `3,034` items (`97.16%` cov) | `26.70 s` | **`113.6 items/s`** |
+| **NDJSON Batch** (`validate_dataset`, JSON) | `1,000` res | **`161.65 ms`** | **`6,186 /s`** |
+| **NDJSON Batch** (`--format operation-outcome`) | `1,000` res | **`166.65 ms`** | **`6,001 /s`** |
+| **Offline Pytest Suite** (`not hl7_live`) | `3,722` items (`97.06%` cov) | `38.78 s` | **`96.0 items/s`** |
 <!-- PERFORMANCE_BENCHMARK_END -->
 

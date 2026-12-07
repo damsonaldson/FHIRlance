@@ -81,12 +81,21 @@ jobs:
       - name: Verify package metadata
         run: twine check dist/*
 
-      - name: Smoke-test clean wheel installation
+      - name: Smoke-test clean wheel installation (R4, R4B, R5 & serve extra)
         run: |
           python -m venv /tmp/smoke-venv
-          /tmp/smoke-venv/bin/pip install dist/*.whl
+          /tmp/smoke-venv/bin/pip install "dist/$(basename dist/*.whl)[serve]"
           /tmp/smoke-venv/bin/fhirlance --help
-          /tmp/smoke-venv/bin/python -c "import fhirlance; assert len(fhirlance.RESOURCE_MODELS) == 146"
+          /tmp/smoke-venv/bin/python - <<'PY'
+          import sys, fhirlance
+          assert "fhirlance.r4b" not in sys.modules
+          assert "fhirlance.r5" not in sys.modules
+          assert len(fhirlance.RESOURCE_MODELS) == 146
+          assert len(fhirlance.get_version_bundle("r4b").resource_models) == 141
+          assert len(fhirlance.get_version_bundle("r5").resource_models) == 158
+          import uvicorn
+          assert uvicorn is not None
+          PY
 
       - name: Upload release distributions
         uses: actions/upload-artifact@v7

@@ -83,6 +83,8 @@ def sample_value_for_field(ann: Any, metadata: Sequence[Any] = ()) -> Any:
 
 
 def _sample_primitive(ann: Any, meta_str: str) -> Any:
+    if "_check_int64_bounds" in meta_str:
+        return "1"
     for pattern, sample in _META_PATTERNS:
         if pattern in meta_str:
             return sample
@@ -124,11 +126,12 @@ _INVARIANT_MINIMAL_OVERRIDES: dict[str, dict[str, Any]] = {
 }
 
 
-def _apply_invariant_defaults(out: dict[str, Any]) -> None:
+def _apply_invariant_defaults(out: dict[str, Any], model_cls: type[FHIRBaseModel]) -> None:
     rtype = str(out.get("resourceType") or "")
     overrides = _INVARIANT_MINIMAL_OVERRIDES.get(rtype)
     if overrides:
-        out.update(overrides)
+        allowed_keys = {info.alias or name for name, info in model_cls.model_fields.items()}
+        out.update({k: v for k, v in overrides.items() if k in allowed_keys})
     elif rtype == "ImmunizationRecommendation":
         out["recommendation"][0]["vaccineCode"] = [{"text": "flu"}]
 
@@ -156,7 +159,7 @@ def build_minimal_valid(model_cls: type[FHIRBaseModel]) -> dict[str, Any]:
             ann = hints.get(first_var, info.annotation)
             out[info.alias or first_var] = sample_value_for_field(ann, info.metadata)
 
-    _apply_invariant_defaults(out)
+    _apply_invariant_defaults(out, model_cls)
 
     _MINIMAL_VALID_CACHE[model_cls] = dict(out)
     return out

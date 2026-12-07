@@ -44,7 +44,7 @@ _MIN_PORT = 1
 _MAX_PORT = 65535
 _VALIDATE_SUFFIX = "/$validate"
 _MIN_TYPE_VALIDATE_SLASHES = 2
-_VERSION = "0.4.0"
+_VERSION = "1.0.0"
 
 Scope = dict[str, Any]
 Message = dict[str, Any]

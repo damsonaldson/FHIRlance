@@ -15,9 +15,10 @@ For other topics, see:
 ## 1. CLI Reference (`fhirlance`)
 
 ```text
-usage: fhirlance [-h] [--profile PROFILE] [-ig IG_SOURCES] [--parallel]
-                 [--stream] [-tx MODE] [--strict-extensible]
-                 [--best-practice] [--enforce-must-support]
+usage: fhirlance [-h] [--profile PROFILE] [--parallel] [--stream]
+                 [--fhir-version {r4,r4b,r5}] [-ig IG_SOURCES] [-tx MODE]
+                 [--strict-extensible] [--best-practice]
+                 [--enforce-must-support]
                  [--unknown-profile {ignore,warning,error}]
                  [--format {text,json,operation-outcome,sarif,junit}]
                  [--operation-outcome] [--json] [-o OUTPUT_PATH]
@@ -27,8 +28,9 @@ usage: fhirlance pkg install [-h] [--cache-dir CACHE_DIR] [--no-deps] package
 
 usage: fhirlance serve [-h] [--uds UDS] [--host HOST] [--port PORT]
                        [--workers WORKERS] [--max-body-bytes MAX_BODY_BYTES]
-                       [-ig IG_SOURCES] [-tx MODE] [--strict-extensible]
-                       [--best-practice] [--enforce-must-support]
+                       [--fhir-version {r4,r4b,r5}] [-ig IG_SOURCES] [-tx MODE]
+                       [--strict-extensible] [--best-practice]
+                       [--enforce-must-support]
                        [--unknown-profile {ignore,warning,error}]
 ```
 
@@ -39,6 +41,7 @@ usage: fhirlance serve [-h] [--uds UDS] [--host HOST] [--port PORT]
 | `target` | No | *(Required)* | Path to a FHIR `.json` file (single resource or `Bundle`), `.ndjson` file, or directory containing `.json` / `.ndjson` files. |
 | `-h`, `--help` | No | — | Display CLI usage help and exit. |
 | `--profile <URL>` | **Yes** | `None` | Additional `StructureDefinition` canonical URL to validate resources against (evaluated alongside any profiles declared in `resource.meta.profile`). |
+| `--fhir-version <VER>` | No | `auto` (`r4`) | Target FHIR version: `r4`, `r4b`, or `r5`. Defaults to auto-detection from `-ig` `package.json` `fhirVersions`, falling back to `r4`. |
 | `-ig <SOURCE>`, `--ig <SOURCE>` | **Yes** | `None` | Load custom FHIR Implementation Guide(s) at runtime from an NPM tarball (`.tgz` / `.tar.gz`), unpacked directory, `Bundle` / `StructureDefinition` `.json` file, or `~/.fhir/packages` specifier (`<pkg>#<version>` or `<pkg>`). |
 | `-tx <MODE>`, `--tx <MODE>` | No | `local` | Terminology validation mode: `local` (offline grammars + complete CodeSystems + precompiled ValueSets), `remote` or `<URL>` (two-tier cache with remote Tx server fallback), or `off` (aliases: `-term`, `--term`). |
 | `--strict-extensible` | No | `False` | Treat extensible ValueSet binding violations as errors instead of non-blocking warnings. |
@@ -146,7 +149,7 @@ fhirlance serve --host 127.0.0.1 --port 8080 --max-body-bytes 16777216 --best-pr
 | `--port <PORT>` | `8080` | TCP port to bind when `--uds` is not set. |
 | `--workers <N>` | `1` | Number of `uvicorn` worker processes. |
 | `--max-body-bytes <N>` | `16777216` | Maximum request body size in bytes (16 MiB); larger payloads return `413` `OperationOutcome`. |
-| `-ig`, `--tx`, `--strict-extensible`, `--best-practice`, `--enforce-must-support`, `--unknown-profile` | Same as CLI | Standard FHIRlance validation flags applied across all requests. |
+| `--fhir-version`, `-ig`, `--tx`, `--strict-extensible`, `--best-practice`, `--enforce-must-support`, `--unknown-profile` | Same as CLI | Standard FHIRlance validation flags applied across all requests. |
 
 #### HTTP / UDS Endpoints
 
@@ -163,7 +166,7 @@ Per-request profile overrides are supported via the `X-FHIR-Profile` HTTP header
 
 ### 1.7 Container, Envoy & HAPI FHIR Deployment
 
-- **OCI Container (`Dockerfile`)**: Build locally (`docker build -t ghcr.io/damsonaldson/fhirlance:local .`) or run `ghcr.io/damsonaldson/fhirlance:0.4.0` in HTTP or UDS mode (`deploy/README.md`).
+- **OCI Container (`Dockerfile`)**: Build locally (`docker build -t ghcr.io/damsonaldson/fhirlance:local .`) or run `ghcr.io/damsonaldson/fhirlance:1.0.0` in HTTP or UDS mode (`deploy/README.md`).
 - **Envoy `ext_authz` Perimeter Filter**: [`integrations/envoy/envoy.yaml`](../integrations/envoy/envoy.yaml) routes `/filter/*` over `/run/fhirlance.sock` with fail-closed `503` protection; see [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) and [`deploy/kubernetes/deployment-envoy-gateway.yaml`](../deploy/kubernetes/deployment-envoy-gateway.yaml).
 - **HAPI FHIR Raw-Byte Interceptor**: Drop [`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java) into HAPI FHIR (`FHIRLANCE_UDS_PATH=/run/fhirlance.sock`, `FHIRLANCE_FAIL_CLOSED=true` default); see [`deploy/kubernetes/pod-hapi-sidecar.yaml`](../deploy/kubernetes/pod-hapi-sidecar.yaml).
 
