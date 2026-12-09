@@ -23,7 +23,8 @@ LABEL org.opencontainers.image.title="FHIRlance" \
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    HOME="/home/fhirlance"
+    HOME="/home/fhirlance" \
+    FHIRLANCE_LOG_FORMAT="json"
 
 COPY --from=builder /opt/venv /opt/venv
 

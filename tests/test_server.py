@@ -288,10 +288,15 @@ def test_filter_passthrough_methods(method: str, path: str, expected_status: int
     status, headers, body = _asgi_request(app, method, path)
     assert status == expected_status
     assert body == b""
+    assert headers["x-fhirlance-version"] == "1.0.0"
+    assert headers["x-fhirlance-ig-digest"] == app.ig_digest
+    assert headers["x-fhirlance-tx-mode"] == "local"
+    assert "x-request-id" in headers
+    assert "traceparent" in headers
     if expected_status == 204:
-        assert headers == {}
+        assert "content-length" not in headers
     else:
-        assert headers == {"content-length": "0"}
+        assert headers["content-length"] == "0"
 
 
 def test_filter_method_not_allowed_and_warnings_only() -> None:
@@ -838,14 +843,14 @@ def test_run_server_single_and_multi_worker_invocations(
         run_server(ServerConfig(tx="off"), ServeBindOptions(host="127.0.0.2", port=9090, workers=1))
         args, kwargs = fake_uvicorn.run.call_args
         assert isinstance(args[0], FHIRLanceASGIApp)
-        assert kwargs == {"host": "127.0.0.2", "port": 9090}
+        assert kwargs == {"host": "127.0.0.2", "port": 9090, "access_log": False}
 
         # Single worker UDS
         fake_uvicorn.reset_mock()
         run_server(ServerConfig(), ServeBindOptions(uds="/tmp/test.sock", workers=1))
         args, kwargs = fake_uvicorn.run.call_args
         assert isinstance(args[0], FHIRLanceASGIApp)
-        assert kwargs == {"uds": "/tmp/test.sock"}
+        assert kwargs == {"uds": "/tmp/test.sock", "access_log": False}
 
         # Multi-worker sets and cleans up SERVE_CONFIG_ENV
         monkeypatch.delenv(SERVE_CONFIG_ENV, raising=False)
@@ -859,7 +864,13 @@ def test_run_server_single_and_multi_worker_invocations(
         run_server(cfg, ServeBindOptions(host="127.0.0.1", port=8081, workers=2))
         args, kwargs = fake_uvicorn.run.call_args
         assert args == ("fhirlance.server:create_app_from_env",)
-        assert kwargs == {"factory": True, "workers": 2, "host": "127.0.0.1", "port": 8081}
+        assert kwargs == {
+            "factory": True,
+            "workers": 2,
+            "host": "127.0.0.1",
+            "port": 8081,
+            "access_log": False,
+        }
         assert observed_env[0] == cfg.to_json()
         assert SERVE_CONFIG_ENV not in os.environ
 

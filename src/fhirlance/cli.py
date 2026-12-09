@@ -16,6 +16,7 @@ from fhirlance.formatters import (
     format_dataset_report,
     format_stream_record,
 )
+from fhirlance.observability import LOG_FORMATS, resolve_default_log_format
 from fhirlance.pkg_manager import install_package
 from fhirlance.server import (
     DEFAULT_HOST,
@@ -235,6 +236,25 @@ def _build_serve_parser() -> argparse.ArgumentParser:
             f"Maximum allowed HTTP request body size in bytes (default: {DEFAULT_MAX_BODY_BYTES})"
         ),
     )
+    parser.add_argument(
+        "--log-format",
+        choices=sorted(LOG_FORMATS),
+        default=resolve_default_log_format(),
+        help="Structured PHI-free audit log format: json or text (env: FHIRLANCE_LOG_FORMAT)",
+    )
+    parser.add_argument(
+        "--otel-endpoint",
+        default=None,
+        help=(
+            "OpenTelemetry OTLP/HTTP trace exporter endpoint URL "
+            "(also reads OTEL_EXPORTER_OTLP_ENDPOINT; requires fhirlance[otel])"
+        ),
+    )
+    parser.add_argument(
+        "--include-provenance-extension",
+        action="store_true",
+        help="Attach a FHIRlance provenance extension to OperationOutcome responses",
+    )
     _add_validation_args(parser)
     return parser
 
@@ -250,6 +270,9 @@ def _run_serve_command(serve_argv: list[str]) -> int:
         unknown_profile=args.unknown_profile,
         max_body_bytes=args.max_body_bytes,
         fhir_version=args.fhir_version,
+        log_format=args.log_format,
+        otel_endpoint=args.otel_endpoint,
+        include_provenance_extension=args.include_provenance_extension,
     )
     bind = ServeBindOptions(
         host=args.host,

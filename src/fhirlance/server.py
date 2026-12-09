@@ -6,14 +6,36 @@ import asyncio
 import json
 import os
 import stat
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TextIO
 from urllib.parse import parse_qsl
 
 from fhirlance.dataset import loads_strict_json
 from fhirlance.formatters import issues_to_operation_outcome
 from fhirlance.ig_loader import load_compiled_ig_bundle, resolve_effective_fhir_version
+from fhirlance.observability import (
+    LOG_FORMATS,
+    PROMETHEUS_CONTENT_TYPE,
+    AuditLogger,
+    AuditLogRecord,
+    MetricsRegistry,
+    OTelTracerAdapter,
+    TraceContext,
+    TxTelemetryContext,
+    activate_tx_telemetry,
+    attach_provenance_extension,
+    build_provenance_extension,
+    compute_ig_digest,
+    extract_issue_metadata,
+    extract_trace_context,
+    reset_tx_telemetry,
+    sanitize_profile_urls,
+    sanitize_resource_type,
+    sync_trace_context_with_span,
+    utc_now_iso,
+)
 from fhirlance.resource_validator import validate_resource
 from fhirlance.terminology import TxOptions, parse_tx_options
 from fhirlance.versions import (
@@ -78,6 +100,13 @@ def _require_bool(data: dict[str, Any], key: str, default: bool) -> bool:
     return val
 
 
+def _require_optional_str(data: dict[str, Any], key: str) -> str | None:
+    val = data.get(key)
+    if val is not None and not isinstance(val, str):
+        raise TypeError(f"ServerConfig '{key}' must be a string or null")
+    return val
+
+
 @dataclass(frozen=True, slots=True)
 class ServerConfig:
     """Immutable validation configuration for ``fhirlance serve``."""
@@ -90,6 +119,9 @@ class ServerConfig:
     unknown_profile: str = "ignore"
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     fhir_version: str | None = None
+    log_format: str = "text"
+    otel_endpoint: str | None = None
+    include_provenance_extension: bool = False
 
     def validate(self) -> TxOptions:
         """Validate configuration invariants and return parsed ``TxOptions``."""
@@ -99,6 +131,10 @@ class ServerConfig:
             raise ValueError(
                 f"Invalid unknown_profile mode {self.unknown_profile!r}; "
                 "expected one of 'ignore', 'warning', 'error'"
+            )
+        if self.log_format not in LOG_FORMATS:
+            raise ValueError(
+                f"Invalid log_format {self.log_format!r}; expected one of 'json', 'text'"
             )
         effective_ver = normalize_fhir_version(self.fhir_version)
         return parse_tx_options(
@@ -119,6 +155,9 @@ class ServerConfig:
                 "unknown_profile": self.unknown_profile,
                 "max_body_bytes": self.max_body_bytes,
                 "fhir_version": self.fhir_version,
+                "log_format": self.log_format,
+                "otel_endpoint": self.otel_endpoint,
+                "include_provenance_extension": self.include_provenance_extension,
             }
         )
 
@@ -134,9 +173,6 @@ class ServerConfig:
         max_bytes = data.get("max_body_bytes", DEFAULT_MAX_BODY_BYTES)
         if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
             raise TypeError("ServerConfig 'max_body_bytes' must be an integer")
-        raw_ver = data.get("fhir_version")
-        if raw_ver is not None and not isinstance(raw_ver, str):
-            raise TypeError("ServerConfig 'fhir_version' must be a string or null")
         return cls(
             ig_sources=tuple(raw_igs),
             tx=_require_str(data, "tx", "local"),
@@ -145,7 +181,10 @@ class ServerConfig:
             enforce_must_support=_require_bool(data, "enforce_must_support", False),
             unknown_profile=_require_str(data, "unknown_profile", "ignore"),
             max_body_bytes=max_bytes,
-            fhir_version=raw_ver,
+            fhir_version=_require_optional_str(data, "fhir_version"),
+            log_format=_require_str(data, "log_format", "text"),
+            otel_endpoint=_require_optional_str(data, "otel_endpoint"),
+            include_provenance_extension=_require_bool(data, "include_provenance_extension", False),
         )
 
 
@@ -197,27 +236,38 @@ def _make_error_outcome(code: str, diagnostics: str) -> dict[str, Any]:
     }
 
 
-async def _send_no_content(send: Send) -> None:
-    await send({"type": "http.response.start", "status": 204, "headers": []})
+async def _send_no_content(
+    send: Send,
+    *,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
+) -> None:
+    headers: list[tuple[bytes, bytes]] = list(extra_headers) if extra_headers else []
+    await send({"type": "http.response.start", "status": 204, "headers": headers})
     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
-async def _send_empty_ok(send: Send) -> None:
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 200,
-            "headers": [(b"content-length", b"0")],
-        }
-    )
+async def _send_empty_ok(
+    send: Send,
+    *,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
+) -> None:
+    headers: list[tuple[bytes, bytes]] = [(b"content-length", b"0")]
+    if extra_headers:
+        headers.extend(extra_headers)
+    await send({"type": "http.response.start", "status": 200, "headers": headers})
     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
-async def _send_filter_allow(send: Send, *, prefix_mode: bool) -> None:
+async def _send_filter_allow(
+    send: Send,
+    *,
+    prefix_mode: bool,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
+) -> None:
     if prefix_mode:
-        await _send_empty_ok(send)
+        await _send_empty_ok(send, extra_headers=extra_headers)
         return
-    await _send_no_content(send)
+    await _send_no_content(send, extra_headers=extra_headers)
 
 
 async def _send_json_bytes(
@@ -244,11 +294,14 @@ async def _send_head_bytes(
     content_length: int,
     *,
     content_type: bytes = _JSON_CONTENT_TYPE,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
 ) -> None:
     headers: list[tuple[bytes, bytes]] = [
         (b"content-type", content_type),
         (b"content-length", str(content_length).encode("ascii")),
     ]
+    if extra_headers:
+        headers.extend(extra_headers)
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
@@ -269,12 +322,45 @@ async def _send_operation_outcome(
     )
 
 
-async def _send_method_not_allowed(send: Send, method: str, allow: bytes) -> None:
+async def _send_method_not_allowed(
+    send: Send,
+    method: str,
+    allow: bytes,
+    *,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
+) -> None:
     outcome = _make_error_outcome(
         "not-supported",
         f"HTTP method '{method}' is not allowed for this endpoint",
     )
-    await _send_operation_outcome(send, 405, outcome, extra_headers=[(b"allow", allow)])
+    headers: list[tuple[bytes, bytes]] = [(b"allow", allow)]
+    if extra_headers:
+        headers.extend(extra_headers)
+    await _send_operation_outcome(send, 405, outcome, extra_headers=headers)
+
+
+def _first_header_value(scope: Scope, name: bytes) -> str | None:
+    values = _get_header_values(scope, name)
+    return values[0] if values else None
+
+
+def _correlation_headers(trace_ctx: TraceContext) -> list[tuple[bytes, bytes]]:
+    return [
+        (b"x-request-id", trace_ctx.request_id.encode("ascii")),
+        (b"traceparent", trace_ctx.traceparent.encode("ascii")),
+    ]
+
+
+def _extract_declared_profiles(payload: Any) -> list[str]:
+    if not isinstance(payload, dict):
+        return []
+    meta = payload.get("meta")
+    if not isinstance(meta, dict):
+        return []
+    raw_profiles = meta.get("profile")
+    if not isinstance(raw_profiles, list):
+        return []
+    return [p for p in raw_profiles if isinstance(p, str) and p.strip()]
 
 
 def _get_header_values(scope: Scope, name: bytes) -> list[str]:
@@ -437,24 +523,28 @@ def _safe_resource_field(payload: Any, key: str) -> str | None:
     return val if isinstance(val, str) and val else None
 
 
-async def _handle_lifespan(receive: Receive, send: Send) -> None:
-    while True:
-        message = await receive()
-        msg_type = message.get("type")
-        if msg_type == "lifespan.startup":
-            await send({"type": "lifespan.startup.complete"})
-        elif msg_type == "lifespan.shutdown":
-            await send({"type": "lifespan.shutdown.complete"})
-            return
-        else:
-            return
+@dataclass(frozen=True, slots=True)
+class _RequestMeta:
+    """Internal per-request correlation and routing metadata."""
+
+    method: str
+    route: str
+    endpoint: str
+    trace_ctx: TraceContext
+    incoming_traceparent: str | None
 
 
 class FHIRLanceASGIApp:
     """Zero-framework ASGI 3.0 application exposing FHIRlance validation endpoints."""
 
-    def __init__(self, config: ServerConfig | None = None) -> None:
-        """Initialize compiled IG maps, terminology options, and static metadata responses."""
+    def __init__(
+        self,
+        config: ServerConfig | None = None,
+        *,
+        log_stream: TextIO | None = None,
+        otel_tracer: Any = None,
+    ) -> None:
+        """Initialize compiled IG maps, terminology options, observability, and static probes."""
         self.config: ServerConfig = config or ServerConfig()
         self.config.validate()
         self.fhir_version: FhirVersion = resolve_effective_fhir_version(
@@ -477,11 +567,53 @@ class FHIRLanceASGIApp:
             self.compiled_profiles = get_compiled_profiles(self.fhir_version)
             self.compiled_extensions = get_compiled_extensions(self.fhir_version)
 
+        self.ig_digest: str = compute_ig_digest(
+            self.fhir_version,
+            self.config.ig_sources,
+            self.compiled_profiles,
+            self.compiled_extensions,
+        )
+        self.metrics: MetricsRegistry = MetricsRegistry()
+        self.audit_logger: AuditLogger = AuditLogger(
+            log_format=self.config.log_format,
+            stream=log_stream,
+        )
+        self.tracer: OTelTracerAdapter = OTelTracerAdapter(
+            otel_endpoint=self.config.otel_endpoint,
+            tracer=otel_tracer,
+        )
+        self._ready: bool = True
+
+        self._livez_bytes: bytes = _encode_json_bytes(
+            {
+                "status": "alive",
+                "version": _VERSION,
+            }
+        )
+        self._readyz_bytes: bytes = _encode_json_bytes(
+            {
+                "status": "ready",
+                "version": _VERSION,
+                "fhir_version": self.fhir_version,
+                "ig_digest": self.ig_digest,
+                "resources": len(self._bundle.resource_models),
+                "profiles": len(self.compiled_profiles),
+                "extensions": len(self.compiled_extensions),
+                "tx_mode": self.tx_options.mode,
+            }
+        )
+        self._not_readyz_bytes: bytes = _encode_json_bytes(
+            {
+                "status": "not_ready",
+                "version": _VERSION,
+            }
+        )
         self._healthz_bytes: bytes = _encode_json_bytes(
             {
                 "status": "ok",
                 "version": _VERSION,
                 "fhir_version": self.fhir_version,
+                "ig_digest": self.ig_digest,
                 "resources": len(self._bundle.resource_models),
                 "profiles": len(self.compiled_profiles),
                 "extensions": len(self.compiled_extensions),
@@ -492,6 +624,7 @@ class FHIRLanceASGIApp:
             {
                 "version": _VERSION,
                 "fhir_version": self.fhir_version,
+                "ig_digest": self.ig_digest,
                 "tx_mode": self.tx_options.mode,
                 "strict_extensible": self.config.strict_extensible,
                 "best_practice": self.config.best_practice,
@@ -505,6 +638,65 @@ class FHIRLanceASGIApp:
                 "value_set_count": len(self._bundle.value_set_specs),
                 "profiles": sorted(self.compiled_profiles.keys()),
             }
+        )
+
+    def _provenance_headers(self, trace_ctx: TraceContext) -> list[tuple[bytes, bytes]]:
+        return [
+            (b"x-fhirlance-version", _VERSION.encode("ascii")),
+            (b"x-fhirlance-ig-digest", self.ig_digest.encode("ascii")),
+            (b"x-fhirlance-tx-mode", self.tx_options.mode.encode("ascii")),
+            *_correlation_headers(trace_ctx),
+        ]
+
+    def _finalize_outcome(
+        self,
+        outcome: dict[str, Any],
+        trace_ctx: TraceContext,
+    ) -> dict[str, Any]:
+        if not self.config.include_provenance_extension:
+            return outcome
+        ext = build_provenance_extension(
+            version=_VERSION,
+            fhir_version=self.fhir_version,
+            ig_digest=self.ig_digest,
+            tx_mode=self.tx_options.mode,
+            request_id=trace_ctx.request_id,
+        )
+        return attach_provenance_extension(outcome, ext)
+
+    def _emit_rejection_audit(
+        self,
+        req: _RequestMeta,
+        *,
+        http_status: int,
+        reason: str,
+        latency_ms: float,
+    ) -> None:
+        self.metrics.record_body_rejected(reason)
+        self.audit_logger.emit(
+            AuditLogRecord(
+                timestamp=utc_now_iso(),
+                level="WARNING",
+                event="request_rejected",
+                trace_id=req.trace_ctx.trace_id,
+                span_id=req.trace_ctx.span_id,
+                request_id=req.trace_ctx.request_id,
+                http_method=req.method,
+                route=req.route,
+                http_status=http_status,
+                resource_type=None,
+                profile_urls=(),
+                ig_digest=self.ig_digest,
+                tx_mode=self.tx_options.mode,
+                tx_cache_status="none",
+                outcome="error",
+                error_count=1,
+                warning_count=0,
+                issue_codes=(reason,),
+                rule_ids=(),
+                fhirpath_locations=(),
+                latency_ms=latency_ms,
+            )
         )
 
     def validate_payload(
@@ -573,11 +765,121 @@ class FHIRLanceASGIApp:
             expected_resource_type=expected_resource_type,
         )
 
+    async def _run_observed_validation(
+        self,
+        req: _RequestMeta,
+        payload: Any,
+        *,
+        profile_urls: list[str],
+        expected_resource_type: str | None,
+    ) -> tuple[ValidationOutcome, TraceContext]:
+        tx_ctx = TxTelemetryContext(
+            metrics=self.metrics,
+            tracer=self.tracer,
+            tx_mode=self.tx_options.mode,
+        )
+        token = activate_tx_telemetry(tx_ctx)
+        t0 = time.perf_counter()
+        span_attrs = {
+            "fhirlance.endpoint": req.endpoint,
+            "fhirlance.ig_digest": self.ig_digest,
+            "fhirlance.tx_mode": self.tx_options.mode,
+            "fhirlance.version": _VERSION,
+            "fhirlance.fhir_version": self.fhir_version,
+            "http.request.method": req.method,
+        }
+        effective_trace_ctx = req.trace_ctx
+        try:
+            with self.tracer.start_span(
+                f"fhirlance.{req.endpoint}",
+                traceparent=req.incoming_traceparent,
+                attributes=span_attrs,
+            ) as span:
+                effective_trace_ctx = sync_trace_context_with_span(req.trace_ctx, span)
+                result = await self._validate_async(
+                    payload,
+                    profile_urls=profile_urls,
+                    expected_resource_type=expected_resource_type,
+                )
+                elapsed = time.perf_counter() - t0
+                outcome_label = "fail" if result.issues else "pass"
+                if req.endpoint == "filter":
+                    ok_status = 200 if req.route == "/filter/*" else 204
+                    http_status = 422 if result.issues else ok_status
+                else:
+                    http_status = 200
+                tx_cache_status = tx_ctx.cache_status()
+                safe_rt = sanitize_resource_type(result.resource_type)
+                if span is not None and hasattr(span, "set_attribute"):
+                    span.set_attribute("fhirlance.resource_type", safe_rt)
+                    span.set_attribute("fhirlance.outcome", outcome_label)
+                    span.set_attribute("fhirlance.http_status", http_status)
+                    span.set_attribute("fhirlance.error_count", len(result.issues))
+                    span.set_attribute("fhirlance.warning_count", len(result.warnings))
+                    span.set_attribute("fhirlance.tx_cache_status", tx_cache_status)
+        finally:
+            reset_tx_telemetry(token)
+
+        issue_meta = extract_issue_metadata(result.issues, result.warnings, result.resource_type)
+        self.metrics.record_validation(
+            endpoint=req.endpoint,
+            resource_type=result.resource_type,
+            outcome=outcome_label,
+            http_status=http_status,
+            duration_seconds=elapsed,
+        )
+        self.metrics.record_issues(issue_meta.per_issue_labels)
+        all_profiles = sanitize_profile_urls(
+            [*_extract_declared_profiles(payload), *profile_urls],
+            allowed_profiles=self.compiled_profiles,
+        )
+        self.audit_logger.emit(
+            AuditLogRecord(
+                timestamp=utc_now_iso(),
+                level="WARNING" if result.issues else "INFO",
+                event="validation_completed",
+                trace_id=effective_trace_ctx.trace_id,
+                span_id=effective_trace_ctx.span_id,
+                request_id=effective_trace_ctx.request_id,
+                http_method=req.method,
+                route=req.route,
+                http_status=http_status,
+                resource_type=safe_rt,
+                profile_urls=all_profiles,
+                ig_digest=self.ig_digest,
+                tx_mode=self.tx_options.mode,
+                tx_cache_status=tx_cache_status,
+                outcome=outcome_label,
+                error_count=len(result.issues),
+                warning_count=len(result.warnings),
+                issue_codes=issue_meta.issue_codes,
+                rule_ids=issue_meta.rule_ids,
+                fhirpath_locations=issue_meta.fhirpath_locations,
+                latency_ms=elapsed * 1000.0,
+            )
+        )
+        return result, effective_trace_ctx
+
+    async def _handle_lifespan(self, receive: Receive, send: Send) -> None:
+        while True:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "lifespan.startup":
+                self._ready = True
+                await send({"type": "lifespan.startup.complete"})
+            elif msg_type == "lifespan.shutdown":
+                self._ready = False
+                self.tracer.shutdown()
+                await send({"type": "lifespan.shutdown.complete"})
+                return
+            else:
+                return
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Dispatch ASGI lifespan and HTTP scopes."""
         scope_type = scope.get("type")
         if scope_type == "lifespan":
-            await _handle_lifespan(receive, send)
+            await self._handle_lifespan(receive, send)
             return
         if scope_type != "http":
             return
@@ -586,86 +888,161 @@ class FHIRLanceASGIApp:
     async def _handle_http(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = str(scope.get("path", "/"))
         method = str(scope.get("method", "GET")).upper()
+        raw_tp = _first_header_value(scope, b"traceparent")
+        trace_ctx = extract_trace_context(_first_header_value(scope, b"x-request-id"), raw_tp)
+        valid_incoming_tp = raw_tp if trace_ctx.parent_span_id is not None else None
 
-        if path == "/healthz":
-            await self._handle_static_json(method, self._healthz_bytes, send)
-            return
-        if path == "/igs":
-            await self._handle_static_json(method, self._igs_bytes, send)
+        if path in ("/livez", "/readyz", "/healthz", "/igs", "/metrics"):
+            await self._handle_operational_route(path, method, trace_ctx, send)
             return
         if path == "/filter" or path.startswith("/filter/"):
-            await self._handle_filter(method, scope, receive, send)
+            route = "/filter/*" if path.startswith("/filter/") else "/filter"
+            req = _RequestMeta(method, route, "filter", trace_ctx, valid_incoming_tp)
+            await self._handle_filter(req, scope, receive, send)
             return
         if path == _VALIDATE_SUFFIX:
-            await self._handle_validate(method, scope, receive, send, expected_type=None)
+            req = _RequestMeta(method, "/$validate", "validate", trace_ctx, valid_incoming_tp)
+            await self._handle_validate(req, scope, receive, send, expected_type=None)
             return
 
         expected_type = _match_type_validate_path(path)
         if expected_type is not None:
-            await self._handle_type_validate(method, expected_type, scope, receive, send)
+            req = _RequestMeta(
+                method, "/{resourceType}/$validate", "type_validate", trace_ctx, valid_incoming_tp
+            )
+            await self._handle_type_validate(req, expected_type, scope, receive, send)
             return
 
         await _send_operation_outcome(
             send,
             404,
             _make_error_outcome("not-found", f"Route not found: {path}"),
+            extra_headers=_correlation_headers(trace_ctx),
         )
 
-    async def _handle_static_json(self, method: str, payload_bytes: bytes, send: Send) -> None:
-        if method == "GET":
-            await _send_json_bytes(send, 200, payload_bytes, content_type=_JSON_CONTENT_TYPE)
+    async def _handle_operational_route(
+        self,
+        path: str,
+        method: str,
+        trace_ctx: TraceContext,
+        send: Send,
+    ) -> None:
+        headers = _correlation_headers(trace_ctx)
+        if method not in ("GET", "HEAD"):
+            await _send_method_not_allowed(send, method, b"GET, HEAD", extra_headers=headers)
             return
-        if method == "HEAD":
-            await _send_head_bytes(send, 200, len(payload_bytes), content_type=_JSON_CONTENT_TYPE)
-            return
-        await _send_method_not_allowed(send, method, b"GET, HEAD")
+        status = 200
+        content_type = _JSON_CONTENT_TYPE
+        if path == "/metrics":
+            payload = self.metrics.render_prometheus()
+            content_type = PROMETHEUS_CONTENT_TYPE
+        elif path == "/livez":
+            payload = self._livez_bytes
+        elif path == "/readyz":
+            payload = self._readyz_bytes if self._ready else self._not_readyz_bytes
+            status = 200 if self._ready else 503
+        else:
+            payload = self._healthz_bytes if path == "/healthz" else self._igs_bytes
 
-    async def _read_and_parse(self, scope: Scope, receive: Receive, send: Send) -> tuple[bool, Any]:
+        if method == "GET":
+            await _send_json_bytes(
+                send, status, payload, content_type=content_type, extra_headers=headers
+            )
+            return
+        await _send_head_bytes(
+            send, status, len(payload), content_type=content_type, extra_headers=headers
+        )
+
+    async def _read_and_parse(
+        self,
+        req: _RequestMeta,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+    ) -> tuple[bool, Any]:
+        t0 = time.perf_counter()
+        prov_headers = self._provenance_headers(req.trace_ctx)
         try:
             body = await _read_request_body(scope, receive, self.config.max_body_bytes)
             return True, _parse_json_body(body)
         except _ClientDisconnectedError:
             return False, None
         except _BodyTooLargeError as exc:
+            self._emit_rejection_audit(
+                req,
+                http_status=413,
+                reason="too_large",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
             await _send_operation_outcome(
                 send,
                 413,
                 _make_error_outcome("too-long", str(exc)),
-                extra_headers=[(b"connection", b"close")],
+                extra_headers=[*prov_headers, (b"connection", b"close")],
             )
             return False, None
         except _BadRequestError as exc:
+            self._emit_rejection_audit(
+                req,
+                http_status=400,
+                reason="malformed_json",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
             await _send_operation_outcome(
                 send,
                 400,
                 _make_error_outcome("invalid", str(exc)),
-                extra_headers=[(b"connection", b"close")],
+                extra_headers=[*prov_headers, (b"connection", b"close")],
             )
             return False, None
 
     async def _handle_filter(
         self,
-        method: str,
+        req: _RequestMeta,
         scope: Scope,
         receive: Receive,
         send: Send,
     ) -> None:
-        prefix_mode = str(scope.get("path", "")).startswith("/filter/")
-        if method in _FILTER_PASSTHROUGH_METHODS:
-            await _send_filter_allow(send, prefix_mode=prefix_mode)
+        t0 = time.perf_counter()
+        prefix_mode = req.route == "/filter/*"
+        prov_headers = self._provenance_headers(req.trace_ctx)
+        if req.method in _FILTER_PASSTHROUGH_METHODS:
+            status = 200 if prefix_mode else 204
+            self.metrics.record_validation(
+                endpoint="filter",
+                resource_type=None,
+                outcome="passthrough",
+                http_status=status,
+                duration_seconds=time.perf_counter() - t0,
+            )
+            await _send_filter_allow(send, prefix_mode=prefix_mode, extra_headers=prov_headers)
             return
-        if method not in _FILTER_VALIDATE_METHODS:
-            await _send_method_not_allowed(send, method, b"POST, PUT, GET, HEAD, OPTIONS, DELETE")
+        if req.method not in _FILTER_VALIDATE_METHODS:
+            self._emit_rejection_audit(
+                req,
+                http_status=405,
+                reason="unsupported_method",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+            await _send_method_not_allowed(
+                send,
+                req.method,
+                b"POST, PUT, GET, HEAD, OPTIONS, DELETE",
+                extra_headers=prov_headers,
+            )
             return
 
-        ok, payload = await self._read_and_parse(scope, receive, send)
+        ok, payload = await self._read_and_parse(req, scope, receive, send)
         if not ok:
             return
 
         profiles = _extract_profile_overrides(scope)
-        result = await self._validate_async(payload, profile_urls=profiles)
+        result, effective_trace_ctx = await self._run_observed_validation(
+            req, payload, profile_urls=profiles, expected_resource_type=None
+        )
+        eff_headers = self._provenance_headers(effective_trace_ctx)
         if not result.issues:
-            await _send_filter_allow(send, prefix_mode=prefix_mode)
+            await _send_filter_allow(send, prefix_mode=prefix_mode, extra_headers=eff_headers)
             return
 
         outcome = issues_to_operation_outcome(
@@ -674,69 +1051,100 @@ class FHIRLanceASGIApp:
             resource_id=result.resource_id,
             warnings=result.warnings,
         )
-        await _send_operation_outcome(send, 422, outcome)
+        await _send_operation_outcome(
+            send,
+            422,
+            self._finalize_outcome(outcome, effective_trace_ctx),
+            extra_headers=eff_headers,
+        )
 
     async def _handle_type_validate(
         self,
-        method: str,
+        req: _RequestMeta,
         expected_type: str,
         scope: Scope,
         receive: Receive,
         send: Send,
     ) -> None:
-        if method != "POST":
-            await _send_method_not_allowed(send, method, b"POST")
+        prov_headers = self._provenance_headers(req.trace_ctx)
+        if req.method != "POST":
+            self._emit_rejection_audit(
+                req, http_status=405, reason="unsupported_method", latency_ms=0.0
+            )
+            await _send_method_not_allowed(send, req.method, b"POST", extra_headers=prov_headers)
             return
         if expected_type not in self._bundle.resource_models:
             outcome = _make_error_outcome(
                 "not-found",
                 f"Unknown FHIR {self.fhir_version.upper()} resourceType: '{expected_type}'",
             )
-            await _send_operation_outcome(send, 404, outcome)
+            await _send_operation_outcome(send, 404, outcome, extra_headers=prov_headers)
             return
-        await self._handle_validate(method, scope, receive, send, expected_type=expected_type)
+        await self._handle_validate(req, scope, receive, send, expected_type=expected_type)
 
     async def _handle_validate(
         self,
-        method: str,
+        req: _RequestMeta,
         scope: Scope,
         receive: Receive,
         send: Send,
         *,
         expected_type: str | None,
     ) -> None:
-        if method != "POST":
-            await _send_method_not_allowed(send, method, b"POST")
+        prov_headers = self._provenance_headers(req.trace_ctx)
+        if req.method != "POST":
+            self._emit_rejection_audit(
+                req, http_status=405, reason="unsupported_method", latency_ms=0.0
+            )
+            await _send_method_not_allowed(send, req.method, b"POST", extra_headers=prov_headers)
             return
 
-        ok, payload = await self._read_and_parse(scope, receive, send)
+        t0 = time.perf_counter()
+        ok, payload = await self._read_and_parse(req, scope, receive, send)
         if not ok:
             return
 
         try:
             target, param_profiles = _unwrap_validate_parameters(payload, expected_type)
         except _BadRequestError as exc:
-            await _send_operation_outcome(send, 400, _make_error_outcome("invalid", str(exc)))
+            self._emit_rejection_audit(
+                req,
+                http_status=400,
+                reason="malformed_json",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+            await _send_operation_outcome(
+                send, 400, _make_error_outcome("invalid", str(exc)), extra_headers=prov_headers
+            )
             return
 
         profiles = list(dict.fromkeys([*param_profiles, *_extract_profile_overrides(scope)]))
-        result = await self._validate_async(
-            target,
-            profile_urls=profiles,
-            expected_resource_type=expected_type,
+        result, effective_trace_ctx = await self._run_observed_validation(
+            req, target, profile_urls=profiles, expected_resource_type=expected_type
         )
+        eff_headers = self._provenance_headers(effective_trace_ctx)
         outcome = issues_to_operation_outcome(
             result.issues,
             resource_type=result.resource_type,
             resource_id=result.resource_id,
             warnings=result.warnings,
         )
-        await _send_operation_outcome(send, 200, outcome)
+        await _send_operation_outcome(
+            send,
+            200,
+            self._finalize_outcome(outcome, effective_trace_ctx),
+            extra_headers=eff_headers,
+        )
 
 
-def create_app(config: ServerConfig | None = None) -> FHIRLanceASGIApp:
+def create_app(
+    config: ServerConfig | None = None,
+    *,
+    log_stream: TextIO | None = None,
+    otel_tracer: Any = None,
+) -> FHIRLanceASGIApp:
     """Create a configured raw ASGI 3.0 FHIRlance validation application."""
-    return FHIRLanceASGIApp(config)
+    return FHIRLanceASGIApp(config, log_stream=log_stream, otel_tracer=otel_tracer)
 
 
 def create_app_from_env() -> FHIRLanceASGIApp:
@@ -779,14 +1187,19 @@ def run_server(
 
     if effective_bind.uds is not None:
         _cleanup_stale_uds(effective_bind.uds)
-        uvicorn_kwargs: dict[str, Any] = {"uds": effective_bind.uds}
+        uvicorn_kwargs: dict[str, Any] = {"uds": effective_bind.uds, "access_log": False}
     else:
-        uvicorn_kwargs = {"host": effective_bind.host, "port": effective_bind.port}
+        uvicorn_kwargs = {
+            "host": effective_bind.host,
+            "port": effective_bind.port,
+            "access_log": False,
+        }
 
     if effective_bind.workers > 1:
-        # Eagerly validate config and IG sources before spawning workers, without
-        # pinning an unused ASGI app instance in the supervisor process.
+        # Eagerly validate config, optional OTel dependency, and IG sources before spawning workers.
         effective_config.validate()
+        if effective_config.otel_endpoint is not None:
+            OTelTracerAdapter(otel_endpoint=effective_config.otel_endpoint).shutdown()
         if effective_config.ig_sources:
             load_compiled_ig_bundle(
                 effective_config.ig_sources,

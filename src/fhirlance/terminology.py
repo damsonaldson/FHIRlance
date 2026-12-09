@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from fhirlance.observability import get_tx_telemetry
 from fhirlance.profiles import COMPLETE_CODE_SYSTEMS, VALUE_SET_SPECS
 from fhirlance.versions import default_tx_server_for_version
 
@@ -1028,6 +1030,33 @@ def _execute_remote_call(url: str, timeout: float) -> tuple[bool | None, str | N
         return None, f"Terminology server unreachable: {exc}"
 
 
+def _classify_tx_result(res: bool | None, msg: str | None = None) -> str:
+    if res is True:
+        return "valid"
+    if res is False:
+        return "invalid"
+    if msg and "timed out" in msg.lower():
+        return "timeout"
+    return "error"
+
+
+def _record_tx_lookup(
+    layer: str,
+    res: bool | None,
+    *,
+    msg: str | None = None,
+    duration_seconds: float | None = None,
+) -> None:
+    sink = get_tx_telemetry()
+    if sink is None:
+        return
+    sink.record_lookup(
+        layer=layer,
+        result=_classify_tx_result(res, msg),
+        duration_seconds=duration_seconds,
+    )
+
+
 def validate_remote_code(
     *,
     options: TxOptions,
@@ -1042,17 +1071,32 @@ def validate_remote_code(
     vs_url = value_set_url or ""
     cache_key = (options.server, system, code, vs_url)
     if cache_key in _L1_CACHE:
-        return _L1_CACHE[cache_key]
+        l1_res, l1_msg = _L1_CACHE[cache_key]
+        _record_tx_lookup("l1", l1_res, msg=l1_msg)
+        return l1_res, l1_msg
 
     cache_path = options.cache_path or _default_cache_db_path()
     t_key = _TxCacheKey(options.server, system, code, vs_url)
     l2_cached = _read_sqlite_cache(cache_path, t_key)
     if l2_cached is not None:
         _L1_CACHE[cache_key] = l2_cached
+        _record_tx_lookup("l2", l2_cached[0], msg=l2_cached[1])
         return l2_cached
 
     url = _build_remote_url(options.server, system, code, value_set_url)
-    res, msg = _execute_remote_call(url, options.timeout)
+    sink = get_tx_telemetry()
+    t0 = time.perf_counter()
+    span_cm = (
+        sink.start_remote_span(options.server) if sink is not None else contextlib.nullcontext()
+    )
+    with span_cm as span:
+        res, msg = _execute_remote_call(url, options.timeout)
+        elapsed = time.perf_counter() - t0
+        status = _classify_tx_result(res, msg)
+        if span is not None and hasattr(span, "set_attribute"):
+            span.set_attribute("fhirlance.tx.result", status)
+    if sink is not None:
+        sink.record_lookup(layer="remote", result=status, duration_seconds=elapsed)
     if res is not None:
         _L1_CACHE[cache_key] = (res, msg)
         _write_sqlite_cache(cache_path, t_key, res, msg)
@@ -1167,17 +1211,22 @@ def _evaluate_code_in_valueset(
 ) -> tuple[bool | None, str | None]:
     is_grammar, valid_grammar = _check_grammar_system(system, code)
     if is_grammar:
-        return _evaluate_grammar_in_valueset(system, code, valid_grammar, vs_spec)
+        res, msg = _evaluate_grammar_in_valueset(system, code, valid_grammar, vs_spec)
+        _record_tx_lookup("local", res, msg=msg)
+        return res, msg
 
     if vs_spec is not None:
         if system:
             sys_codes = vs_spec.get("system_codes", {})
             matched_sys = _lookup_code_system(system, sys_codes)
             if matched_sys is not None:
-                return (code in matched_sys), None
+                res_bool = code in matched_sys
+                _record_tx_lookup("local", res_bool)
+                return res_bool, None
         else:
             plain_res = _evaluate_plain_code_in_valueset(code, vs_spec)
             if plain_res is not None:
+                _record_tx_lookup("local", plain_res[0], msg=plain_res[1])
                 return plain_res
 
     return _evaluate_external_code(system, code, vs_url, vs_spec, options)
