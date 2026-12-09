@@ -5,6 +5,7 @@ This document describes the **internal module architecture** of `src/fhirlance/`
 For other topics, see:
 - **[CLI & Python API Reference](usage.md)**
 - **[Terminology Validation Engine & TX Reference](terminology.md)**
+- **[Observability, Auditability & PHI-Free Telemetry](observability.md)**
 - **[Proof of Functional Equivalence & Test Suite Architecture](equivalence-and-testing.md)**
 - **[Build & CI/CD Architecture](ci-and-build.md)**
 - **[Architecture & Product Roadmap](roadmap.md)**
