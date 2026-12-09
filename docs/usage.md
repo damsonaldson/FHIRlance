@@ -28,6 +28,8 @@ usage: fhirlance pkg install [-h] [--cache-dir CACHE_DIR] [--no-deps] package
 
 usage: fhirlance serve [-h] [--uds UDS] [--host HOST] [--port PORT]
                        [--workers WORKERS] [--max-body-bytes MAX_BODY_BYTES]
+                       [--log-format {json,text}] [--otel-endpoint OTEL_ENDPOINT]
+                       [--include-provenance-extension]
                        [--fhir-version {r4,r4b,r5}] [-ig IG_SOURCES] [-tx MODE]
                        [--strict-extensible] [--best-practice]
                        [--enforce-must-support]
@@ -149,20 +151,33 @@ fhirlance serve --host 127.0.0.1 --port 8080 --max-body-bytes 16777216 --best-pr
 | `--port <PORT>` | `8080` | TCP port to bind when `--uds` is not set. |
 | `--workers <N>` | `1` | Number of `uvicorn` worker processes. |
 | `--max-body-bytes <N>` | `16777216` | Maximum request body size in bytes (16 MiB); larger payloads return `413` `OperationOutcome`. |
+| `--log-format {json,text}` | `text` (`json` in container via `FHIRLANCE_LOG_FORMAT`) | Structured, strictly PHI-free audit log format written to stdout (disables raw uvicorn access-log duplication). |
+| `--otel-endpoint <URL>` | `None` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) | OpenTelemetry OTLP/HTTP trace exporter endpoint (requires optional `pip install "fhirlance[otel]"`). |
+| `--include-provenance-extension` | `False` | Attach a FHIR complex provenance `extension` (`https://fhirlance.dev/fhir/StructureDefinition/validation-provenance`) to returned `OperationOutcome` payloads. |
 | `--fhir-version`, `-ig`, `--tx`, `--strict-extensible`, `--best-practice`, `--enforce-must-support`, `--unknown-profile` | Same as CLI | Standard FHIRlance validation flags applied across all requests. |
 
 #### HTTP / UDS Endpoints
 
 | Method & Path | Behavior |
 | :--- | :--- |
-| `POST /filter`, `PUT /filter` | High-throughput ingestion filter (HAPI interceptor / direct callers). Returns `204 No Content` (empty body) when valid, or `422 Unprocessable Entity` with FHIR R4 `OperationOutcome` JSON when invalid. |
+| `POST /filter`, `PUT /filter` | High-throughput ingestion filter (HAPI interceptor / direct callers). Returns `204 No Content` (empty body) when valid, or `422 Unprocessable Entity` with FHIR `OperationOutcome` JSON when invalid. |
 | `POST/PUT /filter/{path}` | Envoy `ext_authz` prefix mode (`path_prefix: "/filter"`). Returns `200 OK` (empty body, `Content-Length: 0`) when valid, or `422 Unprocessable Entity` with `OperationOutcome` JSON when invalid. |
 | `GET/HEAD/OPTIONS/DELETE /filter` | Direct read/metadata pass-through returning `204 No Content` (`200 OK` with empty body on `/filter/{path}` for Envoy `ext_authz`). |
 | `POST /$validate`, `POST /{resourceType}/$validate` | Standards-compliant FHIR `$validate` returning `200 OK` with `OperationOutcome` JSON. Accepts both raw FHIR resource JSON (including transactional/batch `Bundle`s) and standard FHIR `Parameters` wrappers (`resource` + `profile`). |
-| `GET /healthz`, `HEAD /healthz` | Liveness/readiness metadata (`status`, `version`, loaded resource/profile/extension counts, `tx_mode`). |
-| `GET /igs`, `HEAD /igs` | Active IG sources, loaded profile canonical URLs, extension count, and terminology table counts. |
+| `GET /metrics`, `HEAD /metrics` | Prometheus text exposition metrics (`text/plain; version=0.0.4; charset=utf-8`) with strictly low-cardinality, PHI-free labels. |
+| `GET /livez`, `HEAD /livez` | Lightweight Kubernetes liveness probe (`{"status": "alive", "version": "..."}`). |
+| `GET /readyz`, `HEAD /readyz` | Readiness probe (`200 OK` with `ig_digest`, loaded counts, and `tx_mode` when ready; `503 Service Unavailable` when not ready). |
+| `GET /healthz`, `HEAD /healthz` | Backward-compatible health alias returning `status`, `version`, `fhir_version`, `ig_digest`, loaded resource/profile/extension counts, and `tx_mode`. |
+| `GET /igs`, `HEAD /igs` | Active IG sources, deterministic `ig_digest`, loaded profile canonical URLs, extension count, and terminology table counts. |
 
 Per-request profile overrides are supported via the `X-FHIR-Profile` HTTP header (comma-separated or repeated) and `?profile=<canonical>` query parameter alongside `resource.meta.profile[]`.
+
+#### Observability, PHI-Free Telemetry & Provenance
+
+- **PHI Boundary**: `OperationOutcome` responses returned to authenticated clinical callers over TLS retain full diagnostic details for remediation. All telemetry surfaces (stdout JSON/text logs, Prometheus `/metrics`, and OpenTelemetry spans) enforce a strict allowlist schema and **never** emit request/response bodies, `OperationOutcome.issue[].diagnostics`, `resource.id`, `Coding.display`, or exception strings containing input literals.
+- **Correlation & Provenance Headers**: Every validation response on `/filter`, `/$validate`, and `/{resourceType}/$validate` emits `X-FHIRlance-Version`, `X-FHIRlance-IG-Digest` (deterministic SHA-256 over loaded IGs and compiled rules), `X-FHIRlance-TX-Mode`, `X-Request-Id` (propagated or generated UUIDv4), and W3C `traceparent`.
+- **Prometheus Metrics (`/metrics`)**: Exposes `fhirlance_validations_total`, `fhirlance_validation_duration_seconds`, `fhirlance_validation_issues_total`, `fhirlance_tx_lookups_total`, `fhirlance_tx_remote_duration_seconds`, and `fhirlance_body_rejected_total`. Because metrics are stored in-process, run `--workers 1` per container and scale horizontally with Kubernetes replicas when scraping `/metrics`.
+- **OpenTelemetry Tracing**: Install `pip install "fhirlance[otel]"` and configure `--otel-endpoint` (or `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME`) to link Envoy/HAPI parent spans via `traceparent` to `fhirlance.validate` / `fhirlance.filter` and `fhirlance.tx.remote_validate` child spans.
 
 ### 1.7 Container, Envoy & HAPI FHIR Deployment
 

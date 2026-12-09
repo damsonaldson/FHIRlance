@@ -26,6 +26,11 @@ Changelog = "https://github.com/damsonaldson/FHIRlance/blob/main/CHANGELOG.md"
 serve = [
     "uvicorn>=0.30.0",
 ]
+otel = [
+    "opentelemetry-api>=1.25.0",
+    "opentelemetry-sdk>=1.25.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.25.0",
+]
 dev = [
     "build>=1.2.0",
     "hypothesis>=6.100.0",
@@ -120,6 +125,13 @@ exclude = [
 ]
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[[tool.mypy.overrides]]
+module = [
+    "opentelemetry",
+    "opentelemetry.*",
+]
+ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = [

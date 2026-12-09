@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Added (Enterprise Observability, Auditability & PHI-Free Telemetry)
+- **PHI-Free Structured Audit Logging (`OBS-1`)**:
+  - Added [`observability.py`](src/fhirlance/observability.py) (`AuditLogger`, `AuditLogRecord`, `TraceContext`, `extract_issue_metadata`) and `--log-format {json,text}` on `fhirlance serve` (defaulting to `json` in OCI containers via `FHIRLANCE_LOG_FORMAT=json`) while disabling duplicate raw `uvicorn` access logs (`access_log=False`).
+  - Enforces a strict 21-field PHI-free allowlist schema for all validation and rejection logs (never emitting request/response bodies, `OperationOutcome.issue[].diagnostics`, `resource.id`, `Coding.display`, or exception literals) while keeping full unredacted `OperationOutcome` diagnostics for authenticated clinical callers.
+  - Propagates W3C `traceparent` and `X-Request-Id` (generating UUIDv4 when absent or unsafe) across response headers and structured audit logs.
+- **Prometheus `/metrics` & Optional OpenTelemetry Tracing (`OBS-2`)**:
+  - Exposed `GET/HEAD /metrics` (`text/plain; version=0.0.4; charset=utf-8`) backed by a zero-dependency thread-safe `MetricsRegistry` emitting `fhirlance_validations_total`, `fhirlance_validation_duration_seconds`, `fhirlance_validation_issues_total`, `fhirlance_tx_lookups_total`, `fhirlance_tx_remote_duration_seconds`, and `fhirlance_body_rejected_total`.
+  - Wired `ContextVar`-scoped terminology telemetry (`TxTelemetryContext`) into [`terminology.py`](src/fhirlance/terminology.py) to track `local`, `l1`, `l2`, and `remote` lookups plus remote lookup latency with zero overhead outside `fhirlance serve`.
+  - Added optional `fhirlance[otel]` extra and `--otel-endpoint` / `OTEL_EXPORTER_OTLP_ENDPOINT` support (`OTelTracerAdapter`) linking Envoy/HAPI parent spans via `traceparent` to FHIRlance validation and remote TX child spans.
+- **Deterministic Provenance & Split `/livez` / `/readyz` Probes (`OBS-3`)**:
+  - Computed deterministic startup `ig_digest` (SHA-256 over FHIR version, sorted IG sources, compiled profiles, and extensions) exposed via `X-FHIRlance-Version`, `X-FHIRlance-IG-Digest`, `X-FHIRlance-TX-Mode`, `X-Request-Id`, and `traceparent` headers on `/filter` and `/$validate` responses, as well as `/readyz`, `/healthz`, and `/igs`.
+  - Added `--include-provenance-extension` to attach a self-validating FHIR complex provenance `extension` to returned `OperationOutcome` payloads.
+  - Added split `GET/HEAD /livez` and `GET/HEAD /readyz` probes while keeping `/healthz` as a backward-compatible alias.
+
+---
+
 ## [1.0.0] - 2026-12-07
 
 ### Added (Tier 4 — Multi-Version FHIR R4, R4B & R5 Support)
