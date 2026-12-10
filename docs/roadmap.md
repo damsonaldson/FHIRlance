@@ -1,130 +1,130 @@
-# FHIRlance Roadmap: Footprint-Prioritized Validation & HAPI FHIR Integration
+# FHIRlance Product Roadmap
 
-> [!IMPORTANT]
-> **Baseline Advantage**: FHIRlance already validates all 146 FHIR R4 resource types, 39 complex datatypes (`661` models incl. `SimpleQuantity`), 198 IG profiles (`3,579` rules), 441 Extension `StructureDefinition`s, full slicing, `Bundle` reference graphs, zero-`exec` AST-combinator FHIRPath invariants, `Questionnaire`/`ConceptMap`, and 3,061 CodeSystems / 7,139 ValueSets at **~120.3 µs/resource (~8,314 res/s per core)** in-process (`pydantic-core` Rust hot-path) vs. **35.13 s (`102.7 ms/resource`)** for `validator_cli.jar` (**854.0x speedup**).
-> **Architecture Decision (Python-First)**: At ~0.12 ms/resource, validation is already faster than downstream FHIR server DB writes and search indexing. Rather than taking on a two-language Rust rewrite (`PyO3`/C-ABI) for academic microsecond gains, FHIRlance stays **Python-first** (`pydantic-core` + pure Python), having completed **conformance completeness** (Tier 2) and now focusing engineering effort on **server/sidecar integration** (Tier 3).
-> **Prioritization Principle**: Features are ordered by **real-world FHIR community footprint** — validating the **most widely used structures first** (core clinical resources, extensions, slicing, `Bundle` references, and common IG constraints), **core conformance, form-capture, terminology-mapping, and subscription resources next** (`Questionnaire`/`QuestionnaireResponse`, `CapabilityStatement`, `OperationDefinition`, `SearchParameter`, `ConceptMap`, `Subscription`, plus `TestScript`, `StructureMap`, `GraphDefinition`, `MolecularSequence`, `MedicinalProduct*`, `VerificationResult`), and **multi-version targets** (`R4B`/`R5`) last.
+> [!NOTE]
+> **Living Document — Forward-Looking Only**: This roadmap communicates **where FHIRlance is going** using a theme- and outcome-based **Now / Next / Later** horizon model without artificial delivery dates. For what has already shipped, see the **[Changelog](../CHANGELOG.md)** (`v0.1.0`–`v1.0.0` + unreleased observability on `main`) and the **[Equivalence & Testing Reference](equivalence-and-testing.md)**.
+
+## Vision & Current Baseline
+
+FHIRlance exists to make **high-assurance HL7 FHIR validation fast enough to sit in the synchronous critical path** of clinical data pipelines, API gateways, and FHIR servers—without sacrificing equivalence against the official HL7 Java `validator_cli.jar`.
+
+As of `v1.0.0` (plus the observability suite landed on `main`), FHIRlance validates FHIR **R4, R4B, and R5** resources, profiles, extensions, slicing, `Bundle` graphs, FHIRPath invariants, and offline terminologies at **~120–130 µs/resource** in-process, streams multi-GB NDJSON in `O(1)` memory via `mmap`, and runs as a persistent UDS/HTTP sidecar (`fhirlance serve`) with HAPI FHIR and Envoy integrations.
+
+---
+
+## Prioritization Principles
+
+Every roadmap candidate is evaluated against four engineering and product guardrails:
+
+1. **Real-World FHIR Footprint First**: Prioritize capabilities that unblock the largest share of production clinical, public-health, and enterprise FHIR deployments.
+2. **Preserve the Rust Hot Path (`pydantic-core`)**: Never introduce Python-side per-resource overhead that erodes sub-millisecond validation latency.
+3. **Zero-Network Determinism by Default**: Core validation must remain fast, reproducible, and offline-capable; remote lookups (such as `--tx remote`) are strictly opt-in and bounded.
+4. **Verifiable HL7 Parity**: Conformance-affecting features must maintain automated equivalence against `validator_cli.jar` (`pytest -m hl7_live`) and ≥ 95% branch coverage.
+
+---
+
+## Horizon Overview
 
 ```mermaid
 flowchart LR
-    T1["Tier 1 (Done)<br/>Extensions, Full Slicing,<br/>Bundle Refs & Datatype Bindings"] --> T2["Tier 2 (Done)<br/>Core R4 Conformance/Forms/ConceptMap,<br/>Combinator FHIRPath & Transitive IGs"]
-    T2 --> T3["Tier 3 (Done)<br/>fhirlance serve UDS Daemon,<br/>HAPI/Envoy Integrations, OCI & mmap"]
-    T3 --> T4["Tier 4 (Done)<br/>Multi-Version R4 / R4B / R5"]
+    NOW["Now (High Confidence)<br/>• v1.1.0 Release & PyPI<br/>• Helm & Grafana Ops Pack<br/>• R4B/R5 HL7 Live Parity<br/>• Pooled Async Remote TX"]
+    NEXT["Next (Medium Confidence)<br/>• FHIR XML (fhir+xml)<br/>• Envoy gRPC & Hot IG Reload<br/>• Medplum / Smile / MS Adapters<br/>• Local SNOMED/LOINC & Regional IGs"]
+    LATER["Later (Exploratory)<br/>• FHIR R6 Readiness<br/>• Official GitHub Action<br/>• VS Code / LSP Extension<br/>• Spark / Kafka / dbt Connectors"]
+    NOW --> NEXT --> LATER
 ```
 
 ---
 
-## Summary Milestone Matrix (Ordered by FHIR Community Footprint)
+## Now (Committed & In-Flight)
 
-| Tier / Phase | Target | Status | Milestone (Most-Used Structures First) | Primary Surface |
-| :--- | :---: | :---: | :--- | :--- |
-| **Baseline (`v0.1.0`)** | `v0.1.0` | **Done** | 146 R4 Resources, 39 Datatypes, 183 Profiles, Dynamic `-ig`, Local/SQLite TX (`hl7.terminology.r4` + 5 IGs), `OperationOutcome`/SARIF/JUnit | [`resources.py`](../src/fhirlance/resources.py), [`profile_engine.py`](../src/fhirlance/profile_engine.py), [`terminology.py`](../src/fhirlance/terminology.py) |
-| **Tier 1 (`v0.2.0`)** | `v0.2.0` | **Done** | **Highest-Footprint Structures**: Extension `StructureDefinition`s, Full Slicing (`type`/`profile`/`exists`, slice `max`, `closed`/`ordered`, nested sub-slicing), `Bundle` Reference/`targetProfile`/`aggregation` Graph & Outer `Bundle` Check, Complex Datatype Bindings (`Identifier.type`, `ContactPoint`, `Address`), Single-Pass Scan | [`extensions.py`](../src/fhirlance/extensions.py), [`slicing_spec.py`](../src/fhirlance/slicing_spec.py), [`profile_engine.py`](../src/fhirlance/profile_engine.py), [`resource_validator.py`](../src/fhirlance/resource_validator.py) |
-| **Tier 2 (`v0.3.0`)** | `v0.3.0` | **Done** | **Core R4 Conformance, Forms, Terminology & IG Ecosystem**: `Questionnaire`/`QuestionnaireResponse` (`que-*`, `enableWhen`/`answerOption`), `CapabilityStatement`/`OperationDefinition`/`SearchParameter`, `ConceptMap` (`$translate`), `Subscription`, `TestScript`/`StructureMap`/`GraphDefinition`/`MolecularSequence`/`MedicinalProduct*`/`VerificationResult`; Zero-`exec` AST-Combinator FHIRPath (`fhirpath.py`, `38` base invariant sets / `91` rules), `maxLength`/`minValue`/`maxValue`/`type.profile`, Transitive `package.json` IG Dependencies & `fhirlance pkg install`, Versioned Canonicals (`url\|version`), `CodeSystem.supplements`, `compose.include.filter`/`exclude`/`expansion.contains`, `--best-practice`, `--enforce-must-support`, `--unknown-profile` | [`fhirpath.py`](../src/fhirlance/fhirpath.py), [`specialized_invariants.py`](../src/fhirlance/specialized_invariants.py), [`questionnaire.py`](../src/fhirlance/questionnaire.py), [`conceptmap.py`](../src/fhirlance/conceptmap.py), [`pkg_manager.py`](../src/fhirlance/pkg_manager.py), [`vs_expansion.py`](../src/fhirlance/vs_expansion.py) |
-| **Tier 3 (`v0.4.0`)** | `v0.4.0` | **Done** | **Server & Enterprise Scale**: `fhirlance serve` UDS/HTTP `$validate`/`/filter` Sidecar, **HAPI FHIR Raw-Byte Interceptor**, Envoy `ext_authz` Edge Filter, OCI `Dockerfile` / Docker Compose / Kubernetes Manifests & GHCR Publish, `mmap` Multi-GB NDJSON Streaming (`--stream`) | [`server.py`](../src/fhirlance/server.py), [`dataset.py`](../src/fhirlance/dataset.py), [`FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java), [`envoy.yaml`](../integrations/envoy/envoy.yaml), [`Dockerfile`](../Dockerfile) |
-| **Tier 4 (`v1.0.0`)** | `v1.0.0` | **Done** | **Multi-Version FHIR Support**: `R4` (`146` resources), `R4B` (`141` resources), & `R5` (`158` resources) lazy versioned packages (`fhirlance.r4`, `fhirlance.r4b`, `fhirlance.r5`), `--fhir-version {r4,r4b,r5}`, `FHIRInteger64`, IG `fhirVersions` auto-detection | [`versions.py`](../src/fhirlance/versions.py), [`generate_models.py`](../scripts/generate_models.py), [`r4/`](../src/fhirlance/r4/), [`r4b/`](../src/fhirlance/r4b/), [`r5/`](../src/fhirlance/r5/) |
+### 1. Distribution, `v1.1.0` Release & Production Operations
+- **Problem**: Enterprise observability (`OBS-1`/`OBS-2`/`OBS-3`) is complete on `main`, and container images publish to GHCR, but operators still lack a public PyPI release, a parameterized Helm chart, and turnkey observability dashboards/alerts for production Kubernetes clusters.
+- **Target Outcome**: Teams can install `fhirlance` from PyPI in one command and deploy a production-hardened sidecar or gateway with pre-built dashboards and SLO alerts in minutes.
+- **Key Deliverables**:
+  - Tag and publish **`v1.1.0`** bundling PHI-free structured audit logging, Prometheus `/metrics`, optional OpenTelemetry tracing (`fhirlance[otel]`), SHA-256 `X-FHIRlance-IG-Digest` provenance, and split `/livez` + `/readyz` probes.
+  - Enable automated **PyPI Trusted Publishing** (`pip install fhirlance`) alongside multi-arch GHCR OCI images.
+  - Publish an official **Helm chart** (`deploy/helm/fhirlance`) with HorizontalPodAutoscaler, PodDisruptionBudget, NetworkPolicy, and non-root security context defaults.
+  - Ship a turnkey **Grafana dashboard JSON** and **Prometheus alerting rules** covering validation latency, rejection rates, body-size rejections, and remote TX latency/errors.
 
----
+### 2. Multi-Version Conformance Depth (R4B & R5 Parity)
+- **Problem**: R4B (`141` resources) and R5 (`158` resources) schema bundles are shipped and unit-tested, but live `validator_cli.jar` equivalence (`pytest -m hl7_live`) currently targets R4 (`4.0.1`) only, and precompiled R5 IG coverage is minimal.
+- **Target Outcome**: R4B and R5 carry the same automated HL7 parity guarantee as R4, with zero unexplained equivalence mismatches.
+- **Key Deliverables**:
+  - Extend `pytest -m hl7_live` and the `hl7-equivalence` CI job (`.github/workflows/ci.yml`) to run live parity suites against **`-version 4.3.0` (R4B)** and **`-version 5.0.0` (R5)**.
+  - Expand R5-specific invariant coverage and precompiled R5 core/community profiles.
 
-## Forensic Audit: Where We Stand Today
-
-| Capability Dimension | Current State in FHIRlance | Remaining Gap vs. `validator_cli.jar` |
-| :--- | :--- | :--- |
-| **Base R4 Structural** | 146 resources + 39 datatypes (`661` `BaseModel` subclasses: `606` in [`resources.py`](../src/fhirlance/resources.py), `55` in [`types.py`](../src/fhirlance/types.py) incl. `SimpleQuantity`), 32-bit `FHIRInteger` (`-2147483648..2147483647`), 1 MB `FHIRString` (`max_length=1048576`) | **Complete** (`extra="forbid"`, strict primitives, `[x]` exclusivity, `_primitive` extensions). |
-| **Terminology** | **3,061** `COMPLETE_CODE_SYSTEMS`, **7,139** `VALUE_SET_SPECS` (with `url\|version` indexing), `CodeSystem.supplements`, `ValueSet.compose.include.filter` (`exists`, `generalizes`, `child-of`, `not-in`, `is-a`, `descendent-of`, `is-not-a`, `=`, `in`, `regex`), `compose.exclude`, `expansion.contains` ([`vs_expansion.py`](../src/fhirlance/vs_expansion.py)), `ConceptMap` & `$translate` ([`conceptmap.py`](../src/fhirlance/conceptmap.py)), `COMPLEX_TYPE_BINDINGS`, offline grammars (UCUM, BCP-47, BCP-13, ISO-3166), L1/L2 SQLite cache, `--tx`, `--strict-extensible`, `--best-practice` (`preferred` bindings) ([`terminology.md`](terminology.md)) | Remote TX-dependent subsumption (`SNOMED CT` ECL / `is-a` without local expansion) when `--tx off`. |
-| **Extensions** | First-class Extension `StructureDefinition` validation (`441` `EXTENSION_CONSTRAINTS` + runtime `-ig`) in [`extension_spec.py`](../src/fhirlance/extension_spec.py) & [`extensions.py`](../src/fhirlance/extensions.py) (`ext-1`, `context`, `value[x]`, sub-extensions, `modifierExtension` `isModifier` & unknown modifier rejection) | Arbitrary FHIRPath `ElementDefinition.constraint` rules declared on custom extensions when using unsupported external `resolve()`. |
-| **Slicing** | Complete slicing in [`slicing_spec.py`](../src/fhirlance/slicing_spec.py) & [`profile_engine.py`](../src/fhirlance/profile_engine.py): all 5 discriminator types (`value`, `pattern`, `type`, `profile`, `exists`), slice `min`/`max`, `closed`/`openAtEnd`/`ordered`, and nested sub-slicing | — |
-| **Profile Engine** | **198** compiled profiles (`185` resource + `13` complex-type profiles, `3,579` rules across R4 Core `49`, CA-Baseline `28`, CA Core `34`, UV IPS `33`, US Core `54`) in [`profiles.py`](../src/fhirlance/profiles.py) + runtime `-ig` with transitive `package.json` dependency resolution ([`ig_loader.py`](../src/fhirlance/ig_loader.py), [`pkg_manager.py`](../src/fhirlance/pkg_manager.py)), `fhirlance pkg install`, `maxLength`, `minValue`/`maxValue`, `type.profile`, `--enforce-must-support`, `--unknown-profile {ignore,warning,error}` | — |
-| **Bundles & References** | Outer `Bundle` validation in [`dataset.py`](../src/fhirlance/dataset.py); per-Bundle `fullUrl` & `#contained` symbol table in [`resource_validator.py`](../src/fhirlance/resource_validator.py) & [`profile_engine.py`](../src/fhirlance/profile_engine.py) (`Reference.type`, `targetProfile`, `aggregation`) | External/remote reference resolution beyond `Bundle` & `#contained`. |
-| **FHIRPath Invariants** | Zero-`exec` AST-combinator FHIRPath evaluator in [`fhirpath.py`](../src/fhirlance/fhirpath.py) + `38` `BASE_RESOURCE_CONSTRAINTS` (`91` rules) + [`invariants.py`](../src/fhirlance/invariants.py) + `--best-practice` (`dom-6`, `Observation.performer`, `preferred` bindings) | External/remote `resolve()` and rare `ElementDefinition.constraint` functions (`aggregate`, `trc`). |
-| **Specialized R4 Resources & Forms** | [`questionnaire.py`](../src/fhirlance/questionnaire.py) (`Questionnaire`/`QuestionnaireResponse` `enableWhen`, `answerOption`, `answerValueSet`), [`specialized_invariants.py`](../src/fhirlance/specialized_invariants.py) (`Questionnaire`/`que-*`, `QuestionnaireResponse`/`qrs-1`, `CapabilityStatement`, `OperationDefinition`, `SearchParameter`, `Subscription`, `TestScript`, `StructureMap`, `MolecularSequence`), structural models in [`resources.py`](../src/fhirlance/resources.py) (`GraphDefinition`, `MedicinalProduct*`, `VerificationResult`), and [`conceptmap.py`](../src/fhirlance/conceptmap.py) (`ConceptMap` & `$translate`) | Runtime `StructureMap` `$transform` execution engine. |
-| **Output & Server Ecosystem** | `OperationOutcome`, SARIF v2.1.0, JUnit XML, JSON & text ([`formatters.py`](../src/fhirlance/formatters.py)); `fhirlance serve` raw ASGI 3.0 UDS/HTTP daemon ([`server.py`](../src/fhirlance/server.py)) with PHI-free structured JSON audit logging, Prometheus `/metrics`, optional OTel OTLP tracing (`fhirlance[otel]`), SHA-256 `X-FHIRlance-IG-Digest` provenance headers/extension, and `/livez` + `/readyz` probes ([`observability.py`](../src/fhirlance/observability.py)); zero-copy `mmap` NDJSON chunking & `--stream` `O(1)` mode ([`dataset.py`](../src/fhirlance/dataset.py)); HAPI FHIR Java 16+ raw-byte interceptor ([`FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)); Envoy `ext_authz` filter ([`envoy.yaml`](../integrations/envoy/envoy.yaml)); OCI `Dockerfile`, Docker Compose & Kubernetes manifests ([`deploy/`](../deploy/README.md)) | — |
-
----
-
-## Tier 1: Highest-Footprint Core Structures (`v0.2.0` — Done)
-
-These structures appear in **>80% of real-world FHIR payloads** (US Core, IPS, CA-Baseline, Ontario MI/eReferral `Patient`, `Observation`, `DiagnosticReport`, `Condition`, `ServiceRequest`, `Bundle`). All four pillars are implemented and verified on `main`:
-
-1. **First-Class Extension `StructureDefinition` Validation** *(Done — #17, #18)*
-   - Extracts all `StructureDefinition`s where `type == "Extension"` across built-in IGs ([`generate_models.py`](../scripts/generate_models.py)) and runtime `-ig` packages ([`ig_loader.py`](../src/fhirlance/ig_loader.py)).
-   - Validates extension `context`, `value[x]` allowed types and ValueSet bindings, complex extension sub-slices, and `modifierExtension` `isModifier` / unknown-modifier rules ([`extension_spec.py`](../src/fhirlance/extension_spec.py), [`extensions.py`](../src/fhirlance/extensions.py)).
-2. **Complete Slicing Semantics & Slice `max` Cardinality** *(Done — #21)*
-   - Supports all 5 FHIR discriminator types (`value`, `pattern`, `type`, `profile`, `exists`), slice `max`, `closed` / `openAtEnd` / `ordered` rules, and multi-level nested sub-slicing ([`slicing_spec.py`](../src/fhirlance/slicing_spec.py), [`profile_engine.py`](../src/fhirlance/profile_engine.py)).
-3. **Bundle Reference Graph, `targetProfile` & Outer `Bundle` Validation** *(Done — #22)*
-   - Validates the outer `Bundle` resource in [`dataset.py`](../src/fhirlance/dataset.py) and enforces `bdl-1`–`bdl-5`, `bdl-7`–`bdl-12` in [`invariants.py`](../src/fhirlance/invariants.py).
-   - Indexes `entry[].fullUrl` and `contained[].id` (`#id`) to verify `Reference.type`, `targetProfile` conformance, and `type.aggregation` (`contained`, `referenced`, `bundled`).
-4. **Complex Datatype Element Bindings & Single-Pass Scan** *(Done — #23, #24)*
-   - Extracts and enforces ValueSet bindings declared on the 39 complex datatype `StructureDefinition`s (`COMPLEX_TYPE_BINDINGS`) via single-pass coding/extension traversal in [`resource_validator.py`](../src/fhirlance/resource_validator.py) and [`terminology.py`](../src/fhirlance/terminology.py).
+### 3. Resilient Remote Terminology Pooling in `fhirlance serve`
+- **Problem**: Under `--tx remote`, unpooled `urllib.request` `$validate-code` calls offloaded to the default thread pool (without concurrency caps or a circuit breaker) can saturate worker threads when an upstream terminology server degrades or experiences tail-latency spikes.
+- **Target Outcome**: Degraded external terminology servers are isolated via bounded pools and circuit breakers without impacting local validation throughput or health probes.
+- **Key Deliverables**:
+  - Non-blocking, connection-pooled remote TX client with configurable timeouts, concurrency caps, and circuit-breaker fallback semantics in `fhirlance serve`.
+  - Expanded Prometheus telemetry for pool saturation, circuit-breaker state transitions, and upstream timeouts.
 
 ---
 
-## Tier 2: Core R4 Conformance, Forms, Terminology & IG Ecosystem (`v0.3.0` — Done)
+## Next (Validated Priorities)
 
-All four Tier 2 pillars are implemented and verified on `main` (PRs #26–#29):
+### 4. FHIR XML Support (`application/fhir+xml`)
+- **Problem**: While JSON dominates modern APIs, legacy EHR interfaces, national HIE gateways, and regulatory submissions still transmit FHIR XML payloads and expect XML `OperationOutcome` responses.
+- **Target Outcome**: FHIRlance validates `application/fhir+xml` inputs with the same structural, profile, and terminology fidelity as JSON—without regressing the JSON hot path.
+- **Key Deliverables**:
+  - High-speed XML-to-FHIR deserialization preserving primitive extensions, `xhtml` narrative handling, and accurate error location reporting.
+  - `Content-Type` / `Accept` negotiation for `application/fhir+xml` in `fhirlance serve` (`/$validate`, `/filter`) and XML `OperationOutcome` CLI output.
 
-1. **Core Specialized FHIR R4 Resources & Terminologies** *(Done — #26)*
-   - Validated against production Canadian provincial IGs on Simplifier (**Ontario Health**: eForms SDC, eReferral/eConsult, Ontario Patient Summary, PHSD/PPR, PCR, OLIS, Subscription IG, Ontario Terminology; **British Columbia / PHSA**: BC Core, BC LRA; **Alberta**: PS-AB `ca.ab.fhir.psab`, AB:eReC):
-     - **`Questionnaire` / `QuestionnaireResponse`** ([`questionnaire.py`](../src/fhirlance/questionnaire.py)): `que-*` invariants, `enableWhen`, `answerOption` / `answerValueSet` checks.
-     - **`CapabilityStatement` / `OperationDefinition` / `SearchParameter` / `Subscription` / Additional R4 Spec Resources** ([`specialized_invariants.py`](../src/fhirlance/specialized_invariants.py)): Server/client conformance, custom operations, search parameters, notification topics / R5-backport subscriptions, plus `TestScript`, `StructureMap`, `GraphDefinition`, `MolecularSequence`, `MedicinalProduct*`, and `VerificationResult`.
-     - **`ConceptMap` (`$translate`)** ([`conceptmap.py`](../src/fhirlance/conceptmap.py)): Local/provincial code-system mappings and `$translate` evaluation.
-2. **Zero-`exec` AST-Combinator FHIRPath Constraint Evaluator & Best Practices** *(Done — #27)*
-   - Safe, zero-`exec` AST-combinator FHIRPath evaluator in [`fhirpath.py`](../src/fhirlance/fhirpath.py) paired with `38` `BASE_RESOURCE_CONSTRAINTS` (`91` rules) and [`invariants.py`](../src/fhirlance/invariants.py) for built-in R4 and runtime `-ig` `ElementDefinition.constraint.expression` rules.
-   - Added opt-in `--best-practice` flag for non-blocking HL7 best-practice recommendations (`dom-6` narrative, `Observation.performer`, `preferred` ValueSet bindings).
-3. **Remaining `ElementDefinition` Constraints & Base Model Hardening** *(Done — #28)*
-   - Extracted and enforced `maxLength`, `minValue[x]` / `maxValue[x]`, `type.profile` (profiled datatypes such as `SimpleQuantity`, `Money`, `Age`, `Duration`), empty-list `min >= 1` edge cases, 32-bit `FHIRInteger` (`-2147483648..2147483647`), 1 MB `FHIRString` (`max_length=1048576`), and optional `--enforce-must-support`.
-   - Expanded precompiled profiles to **198** (`185` resource + `13` complex-type profiles, `3,579` rules across R4 Core `49`, CA-Baseline `28`, CA Core `34`, UV IPS `33`, US Core `54`) and **441** `EXTENSION_CONSTRAINTS`.
-4. **Transitive IG & Terminology Completeness** *(Done — #29)*
-   - Automatic transitive `package.json` `dependencies` resolution in [`ig_loader.py`](../src/fhirlance/ig_loader.py), [`pkg_manager.py`](../src/fhirlance/pkg_manager.py), and [`generate_models.py`](../scripts/generate_models.py), plus persistent disk caching in `~/.cache/fhirlance/packages/` and `fhirlance pkg install <id>#<version>`.
-   - Expanded precompiled terminology to **3,061** `COMPLETE_CODE_SYSTEMS` and **7,139** `VALUE_SET_SPECS` with versioned canonicals (`url|version`), `CodeSystem.supplements`, `ValueSet.compose.include.filter` (`exists`, `generalizes`, `child-of`, `not-in`, `is-a`, `descendent-of`, `is-not-a`, `=`, `in`, `regex`), `compose.exclude`, `expansion.contains` ([`vs_expansion.py`](../src/fhirlance/vs_expansion.py)), and configurable `--unknown-profile {ignore,warning,error}`.
+### 5. Expanded Server, Gateway & Sidecar Ecosystem
+- **Problem**: Teams running Envoy service meshes, multi-tenant gateways, or non-HAPI FHIR servers want lower-overhead gRPC authorization, zero-downtime IG updates, and reference adapters for their runtime.
+- **Target Outcome**: Operators can integrate FHIRlance into any major open-source or cloud FHIR stack and roll IG updates without dropping traffic.
+- **Key Deliverables**:
+  - **Envoy gRPC `ext_authz` (v3)** transport alongside the existing HTTP/UDS `/filter` interface.
+  - **Hot-reloadable IG packages** (atomic immutable registry swap via `SIGHUP` or admin reload hook, updating `X-FHIRlance-IG-Digest` atomically).
+  - Reference integration adapters and deployment guides for **Medplum** (Express middleware), **Microsoft FHIR Server / Azure Health Data Services** (gateway/proxy), and **Smile CDR** (interceptor).
 
----
-
-## Tier 3: Server Sidecar, HAPI FHIR & Enterprise Scale (`v0.4.0` — Done)
-
-> [!NOTE]
-> **Architecture Reference**: See the comprehensive research document in [**FHIR Server Runtimes & Ingestion Architecture**](research-fhir-server-runtimes.md) for the ecosystem survey (HAPI, Medplum, IBM FHIR, Microsoft FHIR, Cloud stores), IPC benchmarks, and topology comparison.
-
-All four Tier 3 pillars are implemented and verified on `main`:
-
-1. **`fhirlance serve` — Persistent Validation Daemon** *(Done — #41)*
-   - **Unix Domain Sockets** (`fhirlance serve --uds /run/fhirlance.sock`, ~20 µs IPC latency) and HTTP (`--host 0.0.0.0 --port 8080`) with pre-forked worker pools (`--workers N`) in [`server.py`](../src/fhirlance/server.py).
-   - **Dual-Mode API & Fast-Path Status Signaling**:
-     - **Ingestion Fast-Path (`POST /filter`, Envoy `/filter/*` prefix mode)**: Returns `HTTP 204 No Content` on valid resources (zero response body serialization, zero upstream JSON parsing). Returns `HTTP 422 Unprocessable Entity` with full FHIR R4 `OperationOutcome` JSON on error.
-     - **Interactive Validation (`POST /$validate`)**: Standards-compliant FHIR `$validate`, always returning `HTTP 200 OK` with an `OperationOutcome` payload.
-     - Additional endpoints: `POST /{resourceType}/$validate`, `GET/HEAD /healthz`, and `GET/HEAD /igs`.
-   - **Comprehensive Payload Scope**: Evaluates single resources (`POST /{type}`) and transactional / batch `Bundle`s (`POST /`) in a single pass, verifying entry profiles, bundle invariants (`bdl-1`–`bdl-12`), and cross-references (`urn:uuid:`, `#contained`) before database persistence.
-   - **Profile Routing & Overrides**: Auto-detects profiles from `meta.profile[]`, with support for an optional `X-FHIR-Profile` header or `?profile=` query override so gateways can enforce mandatory regional IGs (US Core, CA-Baseline, IPS) even when client payloads omit `meta.profile`.
-
-2. **Dual Reference Deployments (Zero-Code Edge Filter + Thin HAPI Interceptor)** *(Done)*
-   - **Perimeter Edge Filter (Envoy)**: Zero code changes to the FHIR server. Declarative Envoy `ext_authz` HTTP filter configuration ([`integrations/envoy/envoy.yaml`](../integrations/envoy/envoy.yaml)) with request body buffering (`with_request_body`) and `/filter` prefix mode over `/run/fhirlance.sock`.
-   - **HAPI FHIR Raw-Byte Interceptor**: Standalone single-file Java 16+ class ([`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)) hooking `Pointcut.SERVER_INCOMING_REQUEST_POST_PROCESSED` via standard Java 16+ `UnixDomainSocketAddress`. Inspects raw request bytes over UDS before HAPI parses them into Java AST models.
-   - **Resilience Policy**: Defaults to **Fail-Closed** (`HTTP 503` + `OperationOutcome` if `fhirlance serve` is unreachable or times out) to guarantee clinical data integrity, with a configurable fail-open toggle (`FHIRLANCE_FAIL_CLOSED=false`).
-
-3. **Turnkey Distribution Package** *(Done)*
-   - Official minimal multi-stage non-root OCI [`Dockerfile`](../Dockerfile) installing `.[serve]` and opt-in multi-arch GHCR container publishing (`ghcr.io/damsonaldson/fhirlance`, gated by `ENABLE_GHCR_PUBLISH=true` in [`.github/workflows/release.yml`](../.github/workflows/release.yml)).
-   - Turnkey Docker Compose demo ([`deploy/docker-compose.yml`](../deploy/docker-compose.yml)) and Kubernetes Pod/Deployment manifests ([`deploy/kubernetes/pod-hapi-sidecar.yaml`](../deploy/kubernetes/pod-hapi-sidecar.yaml), [`deploy/kubernetes/deployment-envoy-gateway.yaml`](../deploy/kubernetes/deployment-envoy-gateway.yaml)).
-   - Standalone embeddable Java HAPI interceptor class ([`integrations/hapi-fhir/FhirLanceRawByteInterceptor.java`](../integrations/hapi-fhir/FhirLanceRawByteInterceptor.java)).
-
-4. **Memory-Mapped (`mmap`) Streaming NDJSON** *(Done — #42)*
-   - Zero-copy `mmap` byte-offset chunking for multi-gigabyte `.ndjson` files in [`dataset.py`](../src/fhirlance/dataset.py) with `--stream` `O(1)`-memory output (`text`, `json` NDJSON, `operation-outcome` NDJSON) and stdin/pipe fallback for bulk `$import` and Kafka data pipelines.
+### 6. Terminology & Regional IG Ecosystem
+- **Problem**: Organizations validating against SNOMED CT, LOINC, or national/provincial IGs outside the initial 5 precompiled packs either depend on a remote TX server or load `.tgz` packages at startup.
+- **Target Outcome**: Offline terminology coverage extends to large clinical code systems via optional local index packs, and regional communities can adopt pre-validated IG bundles with minimal setup.
+- **Key Deliverables**:
+  - Tooling and schema format for **optional local SQLite/RF2 terminology packs** (SNOMED CT, LOINC, and provincial code systems) plus documented Snowstorm/Ontoserver co-located sidecar patterns.
+  - Expanded precompiled or one-command installable regional IG bundles (e.g., **UK Core**, **AU Core**, **Da Vinci / CARIN BB**, **EU IPS**, and Canadian provincial IGs).
 
 ---
 
-## Tier 4: Multi-Version FHIR Support (`v1.0.0` — Done)
+## Later (Exploratory & Longer-Term)
 
-Multi-version FHIR R4, R4B, and R5 support is implemented and verified on `main` (PR #51):
+### 7. FHIR R6 Readiness
+- **Problem**: HL7 FHIR R6 is progressing through ballot cycles toward normative release, introducing new resource types, updated datatypes, and revised invariants.
+- **Target Outcome**: Early adopters can validate R6 ballot and release payloads using the same lazy versioned package architecture (`fhirlance.r6` / `--fhir-version r6`).
+- **Key Deliverables**:
+  - Add an `r6` `VersionTarget` to [`scripts/generate_models.py`](../scripts/generate_models.py) once R6 schemas stabilize, tracking ballot changes without impacting R4/R4B/R5 bundles.
 
-1. **Multi-Version FHIR Support (`R4`, `R4B` & `R5`)** *(Done — #51)*
-   - Parameterized [`generate_models.py`](../scripts/generate_models.py) (`VersionTarget`) to emit isolated versioned schema packages (`fhirlance.r4`, `fhirlance.r4b`, `fhirlance.r5`) while keeping top-level R4 modules as backward-compatible re-export shims:
-     - **R4**: `146` resources (`606` resource models, `55` datatype models), `198` profiles, `441` extensions, `3,061` CodeSystems, `7,139` ValueSets
-     - **R4B**: `141` resources (`625` resource models, `55` datatype models), `43` profiles, `398` extensions, `2,597` CodeSystems, `6,358` ValueSets
-     - **R5**: `158` resources (`772` resource models, `61` datatype models), `66` profiles, `2,720` CodeSystems, `6,655` ValueSets, plus 64-bit `FHIRInteger64` and R5 `ConceptMap` semantics
-   - Added lazy version registry ([`versions.py`](../src/fhirlance/versions.py)), `--fhir-version {r4,r4b,r5}` on `fhirlance` and `fhirlance serve`, `fhir_version` Python API support, and automatic `fhirVersions` detection from IG `package.json`.
+### 8. Developer & Data Pipeline Integrations
+- **Problem**: Validation is often needed earlier in the developer loop (PR checks, local authoring) and directly inside large-scale analytical pipelines (lakehouses and event streams).
+- **Target Outcome**: FHIRlance becomes a drop-in quality gate across CI/CD, IDEs, and clinical data-engineering stacks.
+- **Key Deliverables**:
+  - **Official GitHub Action** (`damsonaldson/fhirlance-action`) with first-class SARIF upload to GitHub Code Scanning.
+  - **VS Code Extension / Language Server (LSP)** for inline FHIR JSON/XML diagnostics, profile switching, and quick-fix hints.
+  - **Data-engineering connectors** for **Apache Spark / PySpark** UDFs, **Kafka** stream validation consumers, and **dbt / DuckDB** clinical lakehouse workflows.
 
-> [!NOTE]
-> **Deferred: Native Rust C-ABI (`libfhirlance`) + Java Panama FFI**
-> A standalone Rust rewrite (`libfhirlance` + `PyO3` + `java.lang.foreign.Linker`) is **intentionally deferred**. At ~120 µs/resource (~8,300 res/s per core), Python + `pydantic-core` already outperforms downstream FHIR server database writes and search indexing; keeping the validation engine in pure Python avoids a two-language maintenance tax and cross-platform native wheel complexity. Revisit only if a concrete deployment requires zero-sidecar in-process JVM embedding without `fhirlance serve`.
+---
+
+## Explicitly Out of Scope / Intentionally Deferred
+
+Being clear about what we are **not** building keeps FHIRlance fast, maintainable, and focused:
+
+| Candidate | Status | Rationale & Revisit Trigger |
+| :--- | :---: | :--- |
+| **Native Rust C-ABI (`libfhirlance`) + Java Panama FFI** | Deferred | At ~128 µs/resource (~7,800 res/s per core), Python + `pydantic-core` already outpaces downstream FHIR database writes and search indexing. Avoids a two-language maintenance tax and cross-platform native wheel complexity. *Revisit only if a deployment strictly requires zero-sidecar in-process JVM embedding.* |
+| **Outbound HTTP(S) External Reference Scraping** | Out of Scope | Resolving arbitrary external URLs over the network introduces latency, flakiness, and SSRF risk. FHIRlance intentionally bounds reference resolution to `#contained` and `Bundle.entry[].fullUrl`. |
+| **FHIR Mapping Language (`$transform`) Runtime** | Out of Scope | FHIRlance validates `StructureMap` resources structurally, but executing arbitrary ETL/mapping scripts is a separate responsibility better served by dedicated transformation engines. |
+| **Analytical / CQM FHIRPath Functions** | Out of Scope | Non-conformance functions (e.g., `aggregate()`, CQM statistical/math vectors) do not appear in `ElementDefinition.constraint` rules and are omitted to keep the zero-`exec` AST evaluator lean. |
+| **FHIR DSTU2 / STU3 Legacy Support** | Out of Scope | Active production and regulatory footprint is concentrated on R4, R4B, R5, and upcoming R6. |
+
+---
+
+## How to Influence This Roadmap
+
+This roadmap is reviewed and updated with each minor release. Priorities shift based on real-world clinical deployment needs and community feedback:
+
+- **Request or upvote a capability**: Open an issue on [GitHub Issues](https://github.com/damsonaldson/FHIRlance/issues) describing the FHIR IG, deployment topology, or conformance gap you are hitting.
+- **Contribute an adapter or IG test corpus**: See [`docs/architecture.md`](architecture.md) and [`AGENTS.md`](../AGENTS.md) for local quality-gate requirements.
 
 ---
 

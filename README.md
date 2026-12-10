@@ -12,7 +12,7 @@ High-performance **FHIR R4, R4B, and R5 structural & Implementation Guide profil
 - **[Observability, Auditability & PHI-Free Telemetry](docs/observability.md)** — Strictly PHI-free structured JSON audit logs, W3C `traceparent`/`X-Request-Id` correlation, Prometheus `/metrics`, optional OpenTelemetry tracing (`fhirlance[otel]`), SHA-256 `X-FHIRlance-IG-Digest` provenance, and `/livez` + `/readyz` probes.
 - **[Proof of Functional Equivalence & Test Suite](docs/equivalence-and-testing.md)** — HL7 `validator_cli.jar` equivalence matrix and test catalog (`3,734` items / `97.06%` coverage).
 - **[Build & CI/CD Architecture](docs/ci-and-build.md)** — Ahead-of-time schema compilation, security gates, cross-platform CI pipeline, and OCI/GHCR container releases.
-- **[Architecture & Product Roadmap](docs/roadmap.md)** — Footprint-prioritized roadmap (`v0.1.0`–`v1.0.0`) and HAPI FHIR integration design.
+- **[Product Roadmap](docs/roadmap.md)** — Forward-looking Now / Next / Later roadmap, prioritization principles, and non-goals.
 - **[FHIR Server Runtimes & Ingestion Architecture](docs/research-fhir-server-runtimes.md)** — Comparative research on open-source FHIR servers (HAPI, Medplum, IBM, Microsoft), deployment topologies, and Tier 3 integration architecture.
 - **[Container & Orchestration Manifests](deploy/README.md)** — Minimal OCI [`Dockerfile`](Dockerfile), Docker Compose demo, and Kubernetes Pod sidecar + Envoy gateway manifests.
 - **[Reference Integrations](integrations/hapi-fhir/README.md)** — Standalone Java 16+ [HAPI FHIR raw-byte interceptor](integrations/hapi-fhir/FhirLanceRawByteInterceptor.java) and declarative [Envoy `ext_authz` perimeter filter](integrations/envoy/envoy.yaml).
@@ -116,13 +116,11 @@ report = validate_dataset("path/to/data", parallel=True, tx="local")
 - **Quality, Security & Release Gates**: Enforces pre-commit hooks (`.pre-commit-config.yaml`), `ruff`, strict `mypy` (`pydantic.mypy`), `pytest --cov-fail-under=95` across Linux/Windows (Python 3.10–3.13), `pip-audit`, CodeQL, clean-room wheel smoke tests, and tag-triggered GitHub Releases with opt-in PyPI Trusted Publishing and GHCR OCI container publishing (`release.yml`).
 - **Details**: **[Package Architecture & Development Reference](docs/architecture.md)** and **[Build & CI/CD Architecture](docs/ci-and-build.md)**.
 
-## Roadmap & HAPI FHIR Integration (TL;DR)
-- **Baseline (`v0.1.0` — Done)**: All 146 R4 resources, 39 datatypes, 183 IG profiles, dynamic `-ig`, local/SQLite TX (`hl7.terminology.r4` + 5 IGs), and `OperationOutcome`/SARIF/JUnit output.
-- **Tier 1 (`v0.2.0` — Done)**: Extension `StructureDefinition`s, full slicing (all 5 discriminators, slice `max`, `closed`/`ordered`, nested sub-slicing), `Bundle` reference/`targetProfile` graph & outer `Bundle` validation, and complex datatype bindings.
-- **Tier 2 (`v0.3.0` — Done)**: Core R4 conformance/form/terminology resources (`Questionnaire`/`QuestionnaireResponse` `que-*`/`enableWhen`/`answerOption`, `CapabilityStatement`/`OperationDefinition`/`SearchParameter`, `ConceptMap` `$translate`, `Subscription`, `TestScript`, `StructureMap`, `GraphDefinition`, `MolecularSequence`, `MedicinalProduct*`, `VerificationResult`), zero-`exec` AST-combinator FHIRPath (`fhirpath.py`) + `38` base invariant sets (`91` rules), `maxLength`/`minValue`/`maxValue`/`type.profile`, transitive `package.json` IG dependencies & `fhirlance pkg install`, versioned canonicals (`url|version`), `CodeSystem.supplements`, `compose.include.filter`/`exclude`/`expansion.contains`, `--best-practice`, `--enforce-must-support`, and `--unknown-profile`.
-- **Tier 3 (`v0.4.0` — Done)**: `fhirlance serve` persistent raw ASGI 3.0 `$validate`/`/filter` daemon (Unix Domain Sockets & HTTP), standalone Java 16+ HAPI FHIR raw-byte interceptor (`FhirLanceRawByteInterceptor.java`), declarative Envoy `ext_authz` perimeter filter, zero-copy `mmap` byte-offset chunking & `--stream` `O(1)` NDJSON mode, and turnkey OCI `Dockerfile` / Docker Compose / Kubernetes manifests + gated GHCR publishing.
-- **Tier 4 (`v1.0.0` — Done)**: Multi-version **FHIR R4 (`146`), R4B (`141`), and R5 (`158`)** lazy versioned schema packages (`fhirlance.r4`, `fhirlance.r4b`, `fhirlance.r5`), `--fhir-version {r4,r4b,r5}`, `FHIRInteger64`, IG `fhirVersions` auto-detection, PEP 639 packaging, and automated GHCR OCI container publishing (Python-first; native Rust C-ABI / Panama FFI deferred unless zero-sidecar JVM embedding is required).
-- **Details**: **[Architecture & Product Roadmap](docs/roadmap.md)**.
+## Roadmap (TL;DR)
+- **Now**: `v1.1.0` release (bundling PHI-free observability), public PyPI publishing, official Helm chart & Grafana/Prometheus ops pack, live HL7 `validator_cli.jar` parity for **R4B & R5**, and pooled/circuit-broken remote TX in `fhirlance serve`.
+- **Next**: **FHIR XML (`application/fhir+xml`)** support, **Envoy gRPC `ext_authz`** & hot-reloadable IG packages, reference adapters for **Medplum / Microsoft FHIR / Smile CDR**, and optional local **SNOMED CT / LOINC** packs + expanded regional IGs.
+- **Later**: **FHIR R6** readiness (`fhirlance.r6`), official **GitHub Action**, **VS Code / LSP** extension, and **Spark / Kafka / dbt** connectors.
+- **Details**: **[Product Roadmap](docs/roadmap.md)** (and **[Changelog](CHANGELOG.md)** for shipped releases).
 
 ## License
 `Required Notice: Copyright (c) 2026 Brightwood Consulting Group Limited (https://github.com/damsonaldson/FHIRlance)`
