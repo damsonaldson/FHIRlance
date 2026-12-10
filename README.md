@@ -9,6 +9,7 @@ High-performance **FHIR R4, R4B, and R5 structural & Implementation Guide profil
 - **[CLI & Python API Reference](docs/usage.md)** — Full CLI flags, output formats, exit codes, and Python API examples.
 - **[Package Architecture & Development Reference](docs/architecture.md)** — Internal module breakdown, schema codegen, and local quality-gate workflow.
 - **[Terminology Validation Engine & TX Reference](docs/terminology.md)** — Offline grammars (UCUM, BCP-47, MIME, ISO-3166), 3,061 complete CodeSystems, 7,139 ValueSets, `ConceptMap` `$translate`, `--tx` modes, and L1/SQLite caching.
+- **[Observability, Auditability & PHI-Free Telemetry](docs/observability.md)** — Strictly PHI-free structured JSON audit logs, W3C `traceparent`/`X-Request-Id` correlation, Prometheus `/metrics`, optional OpenTelemetry tracing (`fhirlance[otel]`), SHA-256 `X-FHIRlance-IG-Digest` provenance, and `/livez` + `/readyz` probes.
 - **[Proof of Functional Equivalence & Test Suite](docs/equivalence-and-testing.md)** — HL7 `validator_cli.jar` equivalence matrix and test catalog (`3,734` items / `97.06%` coverage).
 - **[Build & CI/CD Architecture](docs/ci-and-build.md)** — Ahead-of-time schema compilation, security gates, cross-platform CI pipeline, and OCI/GHCR container releases.
 - **[Architecture & Product Roadmap](docs/roadmap.md)** — Footprint-prioritized roadmap (`v0.1.0`–`v1.0.0`) and HAPI FHIR integration design.

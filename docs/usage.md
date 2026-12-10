@@ -5,6 +5,7 @@ This document provides the complete usage reference for the **`fhirlance` CLI** 
 For other topics, see:
 - **[Package Architecture & Development Workflow](architecture.md)**
 - **[Terminology Validation Engine & TX Reference](terminology.md)**
+- **[Observability, Auditability & PHI-Free Telemetry](observability.md)**
 - **[Proof of Functional Equivalence & Test Suite Architecture](equivalence-and-testing.md)**
 - **[Build & CI/CD Architecture](ci-and-build.md)**
 - **[Architecture & Product Roadmap](roadmap.md)**
@@ -173,6 +174,8 @@ fhirlance serve --host 127.0.0.1 --port 8080 --max-body-bytes 16777216 --best-pr
 Per-request profile overrides are supported via the `X-FHIR-Profile` HTTP header (comma-separated or repeated) and `?profile=<canonical>` query parameter alongside `resource.meta.profile[]`.
 
 #### Observability, PHI-Free Telemetry & Provenance
+
+For the complete 21-field PHI-free log schema, Prometheus PromQL examples, OpenTelemetry setup, and provenance extension format, see **[Observability, Auditability & PHI-Free Telemetry](observability.md)**.
 
 - **PHI Boundary**: `OperationOutcome` responses returned to authenticated clinical callers over TLS retain full diagnostic details for remediation. All telemetry surfaces (stdout JSON/text logs, Prometheus `/metrics`, and OpenTelemetry spans) enforce a strict allowlist schema and **never** emit request/response bodies, `OperationOutcome.issue[].diagnostics`, `resource.id`, `Coding.display`, or exception strings containing input literals.
 - **Correlation & Provenance Headers**: Every validation response on `/filter`, `/$validate`, and `/{resourceType}/$validate` emits `X-FHIRlance-Version`, `X-FHIRlance-IG-Digest` (deterministic SHA-256 over loaded IGs and compiled rules), `X-FHIRlance-TX-Mode`, `X-Request-Id` (propagated or generated UUIDv4), and W3C `traceparent`.

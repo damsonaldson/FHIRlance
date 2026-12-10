@@ -7,6 +7,7 @@ FHIRlance delivers an ultra-fast, zero-network-by-default terminology engine tha
 For other topics, see:
 - **[CLI & Python API Reference](usage.md)**
 - **[Package Architecture & Development Reference](architecture.md)**
+- **[Observability, Auditability & PHI-Free Telemetry](observability.md)**
 - **[Proof of Functional Equivalence & Test Suite Architecture](equivalence-and-testing.md)**
 - **[Build & CI/CD Architecture](ci-and-build.md)**
 - **[Architecture & Product Roadmap](roadmap.md)**
