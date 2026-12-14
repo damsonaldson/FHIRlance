@@ -27,6 +27,12 @@ VALIDATOR_JAR = _find_validator_jar()
 R4_EXAMPLES_DIR = Path.home() / ".fhir" / "packages" / "hl7.fhir.r4.examples#4.0.1" / "package"
 
 _SYNTHETIC_FALLBACKS: dict[str, dict[str, Any]] = {
+    "AdverseEvent": {
+        "resourceType": "AdverseEvent",
+        "id": "ae-1",
+        "actuality": "actual",
+        "subject": {"reference": "Patient/example"},
+    },
     "Parameters": {
         "resourceType": "Parameters",
         "id": "param-1",
@@ -823,6 +829,18 @@ def test_extra_equivalence_cases_offline_python_validation() -> None:
         assert (len(issues) == 0) == expected_valid, f"[{name}] Python mismatch: {issues}"
 
 
+def _outcomes_by_filename(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Index HL7 batch OperationOutcome resources by their operationoutcome-file basename."""
+    by_name: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        outcome = entry.get("resource", {})
+        for ext in outcome.get("extension", []):
+            if str(ext.get("url", "")).endswith("operationoutcome-file"):
+                by_name[Path(str(ext["valueString"])).name] = outcome
+                break
+    return by_name
+
+
 @pytest.mark.hl7_live
 @pytest.mark.skipif(VALIDATOR_JAR is None, reason="validator_cli.jar not found")
 def test_all_146_resources_and_profiles_live_hl7_equivalence(tmp_path: Path) -> None:
@@ -848,6 +866,8 @@ def test_all_146_resources_and_profiles_live_hl7_equivalence(tmp_path: Path) -> 
             "4.0.1",
             "-tx",
             "n/a",
+            "-allow-example-urls",
+            "true",
             "-ig",
             "hl7.fhir.uv.ips#1.0.0",
             "-ig",
@@ -865,10 +885,15 @@ def test_all_146_resources_and_profiles_live_hl7_equivalence(tmp_path: Path) -> 
     bundle = json.loads(out_file.read_text(encoding="utf-8"))
     entries = bundle.get("entry", [])
     assert len(entries) == len(cases), f"Expected {len(cases)} outcomes, got {len(entries)}"
+    outcomes_by_name = _outcomes_by_filename(entries)
 
     mismatches: list[str] = []
-    for (name, _, expected_valid), py_ok, entry in zip(cases, py_results, entries, strict=True):
-        outcome = entry.get("resource", {})
+    for idx, ((name, _, expected_valid), py_ok) in enumerate(zip(cases, py_results, strict=True)):
+        fname = f"{idx:04d}_{name}.json"
+        outcome = outcomes_by_name.get(fname)
+        if outcome is None:
+            mismatches.append(f"{name}: missing HL7 OperationOutcome for {fname}")
+            continue
         hl7_errors = [
             iss.get("diagnostics", "")
             for iss in outcome.get("issue", [])
