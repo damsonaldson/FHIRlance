@@ -207,22 +207,25 @@ jobs:
       - name: Install package and dev dependencies
         run: python -m pip install --upgrade pip && pip install -e ".[dev]"
 
-      - name: Cache FHIR example packages for R4B and R5 equivalence
+      - name: Cache FHIR example packages for R4, R4B, and R5 equivalence
         uses: actions/cache@v6
         with:
           path: ~/.fhir/packages
-          key: fhir-examples-r4b-r5-v2
+          key: fhir-examples-r4-r4b-r5-v1
 
-      - name: Fetch R4B and R5 example packages
+      - name: Fetch R4, R4B, and R5 example packages
         run: |
           mkdir -p ~/.fhir/packages
-          for spec in hl7.fhir.r4b.examples#4.3.0 hl7.fhir.r5.examples#5.0.0; do
+          for spec in hl7.fhir.r4.examples#4.0.1 hl7.fhir.r4b.examples#4.3.0 hl7.fhir.r5.examples#5.0.0; do
             id="${spec%%#*}"
             ver="${spec##*#}"
             dest="$HOME/.fhir/packages/${spec}"
             if [ ! -d "${dest}/package" ]; then
-              mkdir -p "$dest"
-              curl -fsSL --retry 3 "https://packages.fhir.org/${id}/${ver}" | tar -xz -C "$dest"
+              tmp="${dest}.tmp.$$"
+              rm -rf "$tmp" "$dest"
+              mkdir -p "$tmp"
+              curl -fsSL --retry 3 "https://packages.fhir.org/${id}/${ver}" | tar -xz -C "$tmp"
+              mv "$tmp" "$dest"
             fi
           done
 

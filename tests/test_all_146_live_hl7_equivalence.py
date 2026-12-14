@@ -848,6 +848,8 @@ def test_all_146_resources_and_profiles_live_hl7_equivalence(tmp_path: Path) -> 
             "4.0.1",
             "-tx",
             "n/a",
+            "-allow-example-urls",
+            "true",
             "-ig",
             "hl7.fhir.uv.ips#1.0.0",
             "-ig",

@@ -244,6 +244,8 @@ def _measure_or_load_hl7_baseline(corpus: list[dict[str, Any]], run_live: bool) 
                     "4.0.1",
                     "-tx",
                     "n/a",
+                    "-allow-example-urls",
+                    "true",
                     "-ig",
                     "hl7.fhir.uv.ips#1.0.0",
                     "-ig",
@@ -255,9 +257,10 @@ def _measure_or_load_hl7_baseline(corpus: list[dict[str, Any]], run_live: bool) 
                 text=True,
                 check=False,
             )
-            if proc.returncode != 0:
+            if not out_file.exists():
                 raise RuntimeError(
-                    f"validator_cli.jar exited with {proc.returncode}: {proc.stderr or proc.stdout}"
+                    f"validator_cli.jar exited with {proc.returncode} without writing output: "
+                    f"{proc.stderr or proc.stdout}"
                 )
             return round(time.perf_counter() - t0, 2)
 
