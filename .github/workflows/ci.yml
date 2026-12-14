@@ -289,8 +289,15 @@ jobs:
             ver="${spec##*#}"
             dest="$HOME/.fhir/packages/${spec}"
             if [ ! -d "${dest}/package" ]; then
-              mkdir -p "$dest"
-              curl -fsSL --retry 3 "https://packages.fhir.org/${id}/${ver}" | tar -xz -C "$dest"
+              tmp="${dest}.tmp.$$"
+              rm -rf "$tmp" "$dest"
+              mkdir -p "$tmp"
+              if ! curl -fsSL --retry 3 "https://packages.fhir.org/${id}/${ver}" | tar -xz -C "$tmp"; then
+                rm -rf "$tmp"
+                mkdir -p "$tmp"
+                curl -fsSL --retry 3 "https://packages2.fhir.org/packages/${id}/${ver}" | tar -xz -C "$tmp"
+              fi
+              mv "$tmp" "$dest"
             fi
           done
 

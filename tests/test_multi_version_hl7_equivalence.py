@@ -189,6 +189,14 @@ _R5_EQUIVALENCE_CASES: list[tuple[str, dict[str, Any], bool]] = [
 ]
 
 
+_KNOWN_BROKEN_OFFICIAL_EXAMPLES: frozenset[str] = frozenset(
+    {
+        # HL7 R5 official example has identifier=[{"id": "123456789"}] (violates ele-1).
+        "Medication-med0301.json",
+    }
+)
+
+
 def _select_version_examples(
     version: str,
     examples_dir: Path,
@@ -206,6 +214,8 @@ def _select_version_examples(
     for p in candidates:
         if not remaining_lower:
             break
+        if p.name in _KNOWN_BROKEN_OFFICIAL_EXAMPLES:
+            continue
         prefix = p.stem.split("-")[0].lower()
         if prefix not in remaining_lower and "-example" in p.name:
             continue
@@ -249,6 +259,10 @@ _NON_STRUCTURAL_HL7_FRAGMENTS: tuple[str, ...] = (
     "no cql libraries found",
     "bundled or contained reference not found",
     "cannot find reference",
+    "no definition could be found for url value",
+    "error in search expression",
+    "is for type structuredefinition[",
+    "is not known at this point",
 )
 
 

@@ -27,6 +27,12 @@ VALIDATOR_JAR = _find_validator_jar()
 R4_EXAMPLES_DIR = Path.home() / ".fhir" / "packages" / "hl7.fhir.r4.examples#4.0.1" / "package"
 
 _SYNTHETIC_FALLBACKS: dict[str, dict[str, Any]] = {
+    "AdverseEvent": {
+        "resourceType": "AdverseEvent",
+        "id": "ae-1",
+        "actuality": "actual",
+        "subject": {"reference": "Patient/example"},
+    },
     "Parameters": {
         "resourceType": "Parameters",
         "id": "param-1",
